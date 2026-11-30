@@ -1,18 +1,18 @@
 {
   "name": "w-knowledge-extract",
-  "version": "1.0.76",
+  "version": "1.0.77",
   "main": "dist/w-knowledge-extract.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "w-knowledge-capture": "^1.0.62",
-    "w-knowledge-relate": "^1.0.56",
-    "w-knowledge-summarize": "^1.0.57",
-    "wsemi": "^1.9.89"
+    "w-knowledge-capture": "^1.0.63",
+    "w-knowledge-relate": "^1.0.57",
+    "w-knowledge-summarize": "^1.0.58",
+    "wsemi": "^1.9.90"
   },
   "devDependencies": {
-    "w-data-pipeline": "^1.0.66",
-    "w-dispatch-ai": "^1.0.126",
-    "w-orm-lmdb": "^1.0.96",
+    "w-data-pipeline": "^1.0.67",
+    "w-dispatch-ai": "^1.0.128",
+    "w-orm-lmdb": "^1.0.97",
     "w-package-tools": "^1.1.33"
   },
   "scripts": {
