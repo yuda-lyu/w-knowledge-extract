@@ -23297,7 +23297,7 @@ pitfall 須有條件</p></li></ul></dd>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line241">line 241</a>
+        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line243">line 243</a>
     </li></ul></dd>
     
 
@@ -23588,7 +23588,8 @@ relateDomain?(ES5), clock, log? }</p></td>
                 </td>
             
 
-            <td class="description last"><p>輸入處置時刻 ISO(帳列之 at、沿革時刻、待判之登錄時刻;預設 clock.iso8() 或現在)</p></td>
+            <td class="description last"><p>輸入處置時刻(帳列之 at、沿革時刻、待判之登錄時刻與期限起點;帶時差之時刻字串 YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm;
+未給〔undefined、null、空字串〕取 deps.clock.iso8()〔回空值者取現在;非空值須同格式〕或現在;Z 或毫秒寫法者 changelog 之 produced.at 取本機現在)</p></td>
         </tr>
 
     
@@ -23742,7 +23743,8 @@ produced(stage <code>standards-fix</code>、不呼叫 AI 故 seat／provider 同
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>處置帳之路徑皆未給、或 opt.stamp 非 14 碼字串時拋出(任何寫入前)</p>
+        <p>處置帳之路徑皆未給、處置時刻(opt.at 或時鐘值)非帶時差之時刻字串(invalid …)或其待判期限超出年份 0000～9999(RangeError)、
+opt.stamp 非 14 碼字串時拋出(任何讀寫前,不改寫任何資料)</p>
         </div>
     </dt>
     <dd></dd>
@@ -36113,7 +36115,7 @@ const { state } = await store.loadUsable(coreId)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="ops_coreVersionsByProvenance.mjs.html">ops/coreVersionsByProvenance.mjs</a>, <a href="ops_coreVersionsByProvenance.mjs.html#line50">line 50</a>
+        <a href="ops_coreVersionsByProvenance.mjs.html">ops/coreVersionsByProvenance.mjs</a>, <a href="ops_coreVersionsByProvenance.mjs.html#line52">line 52</a>
     </li></ul></dd>
     
 
@@ -36475,7 +36477,7 @@ console.log(rows.map((x) => `${x.concept}@v${x.version}`))</code></pre>
 
             
 
-            <td class="description last"><p>輸入起(含;比對 produced.at);未給不限</p></td>
+            <td class="description last"><p>輸入起(含;比對 produced.at);字串須帶時差(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm);未給不限</p></td>
         </tr>
 
     
@@ -36515,7 +36517,7 @@ console.log(rows.map((x) => `${x.concept}@v${x.version}`))</code></pre>
 
             
 
-            <td class="description last"><p>輸入迄(含;比對 produced.at);未給不限</p></td>
+            <td class="description last"><p>輸入迄(含;比對 produced.at);格式同 since;未給不限</p></td>
         </tr>
 
     
@@ -36549,7 +36551,7 @@ console.log(rows.map((x) => `${x.concept}@v${x.version}`))</code></pre>
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>stores 缺 cores.select、opt.dirs 缺 core／state、since／until 不可解析時拋出</p>
+        <p>stores 缺 cores.select、opt.dirs 缺 core／state、since／until 不合(非帶時差之時刻字串、毫秒數或 Date)時拋出</p>
         </div>
     </dt>
     <dd></dd>
@@ -36578,7 +36580,8 @@ console.log(rows.map((x) => `${x.concept}@v${x.version}`))</code></pre>
 
         
 <div class="param-desc">
-    <p>回傳 Promise，resolve 回傳 [{ concept, version, produced }](依概念、版本排序;無 produced 之舊記錄不出現)</p>
+    <p>回傳 Promise，resolve 回傳 [{ concept, version, produced }](依概念、版本排序;無 produced 之舊記錄不出現;給 since／until 時
+produced.at 非帶時差之舊值不符)</p>
 </div>
 
 
@@ -39808,7 +39811,7 @@ console.log(report.ok)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入時鐘物件(wsemi 之 genClockTZ 產物)，給了即不依 timeZone 建立</p></td>
+            <td class="description last"><p>輸入時鐘物件(wsemi 之 genClockTZ 產物)，給了即不依 timeZone 建立;iso8() 須回帶時差之時刻字串(建構期取一次驗之,不合即拋)</p></td>
         </tr>
 
     
@@ -45670,7 +45673,7 @@ console.log(droppedMajority(cands, voteOps(cands), []).length)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line542">line 542</a>
+        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line551">line 551</a>
     </li></ul></dd>
     
 
@@ -52791,7 +52794,7 @@ console.log(extractFeatureProblems(resolveExtractSettings({ extract: { standards
 
             
 
-            <td class="description last"><p>輸入登錄時刻</p></td>
+            <td class="description last"><p>輸入登錄時刻(必給;帶時差之時刻字串 YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm)</p></td>
         </tr>
 
     
@@ -52818,7 +52821,7 @@ console.log(extractFeatureProblems(resolveExtractSettings({ extract: { standards
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>nowIso 不可解析時拋出</p>
+        <p>nowIso 非帶時差之時刻字串、或期限超出年份 0000～9999 時拋出</p>
         </div>
     </dt>
     <dd></dd>
@@ -66868,13 +66871,14 @@ await markExtracted(stores.notes, notesById, ['n-a', 'n-b'], '2026-09-01T00:00:0
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>時間條件轉毫秒(接受 ISO 字串、毫秒數、Date;不合者拋)</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>時間條件轉毫秒:時刻字串須帶時差(省略偏移、只給日期、寬鬆寫法即拋——依主機時區解讀會使同一條件在不同主機選出不同版本);
+毫秒數與 Date 為確定之時刻,照收;其餘拋</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="ops_coreVersionsByProvenance.mjs.html">ops/coreVersionsByProvenance.mjs</a>, <a href="ops_coreVersionsByProvenance.mjs.html#line24">line 24</a>
+        <a href="ops_coreVersionsByProvenance.mjs.html">ops/coreVersionsByProvenance.mjs</a>, <a href="ops_coreVersionsByProvenance.mjs.html#line25">line 25</a>
     </li></ul></dd>
     
 
@@ -82459,7 +82463,7 @@ console.log(next.pendingReview.length)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line448">line 448</a>
+        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line457">line 457</a>
     </li></ul></dd>
     
 
@@ -82672,7 +82676,8 @@ const rows = readCoreStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE), { at:
                 </td>
             
 
-            <td class="description last"><p>輸入只取此時刻起之列(以時刻比較)</p></td>
+            <td class="description last"><p>輸入只取此時刻起之列(帶時差之時刻字串 YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm,以時刻比較;列之 at 非帶時差者依字面;
+未給〔undefined、null、空字串〕不篩)</p></td>
         </tr>
 
     
@@ -82710,7 +82715,7 @@ const rows = readCoreStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE), { at:
                 </td>
             
 
-            <td class="description last"><p>輸入只取此時刻之列(某次套用之列;連鎖斷言用)</p></td>
+            <td class="description last"><p>輸入只取此時刻之列(某次套用之列;連鎖斷言用;字面相等)</p></td>
         </tr>
 
     
@@ -82784,7 +82789,7 @@ const rows = readCoreStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE), { at:
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)</p>
+        <p>opt.since 給了而非帶時差之時刻字串(invalid opt.since: …)、或帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)</p>
         </div>
     </dt>
     <dd></dd>
@@ -93978,7 +93983,7 @@ produced.stage 'rollback'、不呼叫 AI 故 steps 以不呼叫 AI 之單一形�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="ops_rollbackCore.mjs.html">ops/rollbackCore.mjs</a>, <a href="ops_rollbackCore.mjs.html#line72">line 72</a>
+        <a href="ops_rollbackCore.mjs.html">ops/rollbackCore.mjs</a>, <a href="ops_rollbackCore.mjs.html#line73">line 73</a>
     </li></ul></dd>
     
 
@@ -94448,7 +94453,7 @@ console.log(r.ok, r.fromVersion, r.toVersion)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入時鐘(取 iso8、stamp8)，未給依預設時區</p></td>
+            <td class="description last"><p>輸入時鐘(取 iso8、stamp8)，未給依預設時區；iso8() 為寫入時刻(產出鏈之格式:YYYY-MM-DDTHH:mm:ss±hh:mm,不收 Z 與毫秒)</p></td>
         </tr>
 
     
@@ -94522,7 +94527,8 @@ console.log(r.ok, r.fromVersion, r.toVersion)</code></pre>
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState 時拋出</p>
+        <p>stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState 時拋出;時鐘之寫入時刻非帶時差之時刻字串
+(invalid opt.clock.iso8(): …)或不合產出鏈之格式時拋出(任何寫入前;預演不取時刻、不檢)</p>
         </div>
     </dt>
     <dd></dd>
@@ -94598,7 +94604,7 @@ fromVersion, toVersion, archived:Array(被回退之版本之封存檔), holdsRes
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line474">line 474</a>
+        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line483">line 483</a>
     </li></ul></dd>
     
 
@@ -114612,7 +114618,7 @@ console.log(r.ops.length, r.rejected.length)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line384">line 384</a>
+        <a href="standards_stockFix.mjs.html">standards/stockFix.mjs</a>, <a href="standards_stockFix.mjs.html#line392">line 392</a>
     </li></ul></dd>
     
 
@@ -118078,7 +118084,7 @@ writeRegenIntents(dirs, { cores: { [coreId]: intent } })</code></pre>
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 03 2026 16:17:20 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 04 2026 15:51:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
