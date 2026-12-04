@@ -18,9 +18,9 @@ export const EXTRACT_HOLD_DEADLINE_DAYS = 30
 /**
  * 待判之期限時刻(登錄時刻＋EXTRACT_HOLD_DEADLINE_DAYS 天;抓取套件之 holdDeadlineOf)
  *
- * @param {String} nowIso 輸入登錄時刻
+ * @param {String} nowIso 輸入登錄時刻(必給;帶時差之時刻字串 YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm)
  * @returns {String} 回傳期限時刻(ISO 8601,UTC)
- * @throws {RangeError} nowIso 不可解析時拋出
+ * @throws {RangeError} nowIso 非帶時差之時刻字串、或期限超出年份 0000～9999 時拋出
  * @example
  * console.log(extractHoldDeadlineOf('2026-10-05T10:00:00+08:00'))
  * // => 2026-11-04T02:00:00.000Z

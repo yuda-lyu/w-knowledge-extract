@@ -310,7 +310,7 @@ describe('unit-extract-provenance', function() {
             assert.deepEqual((await queryOf({ provider: 'stub-e1', seat: 3 })).map((x) => x.version), [])
         })
 
-        it('P4 since／until 比對 produced.at(含界;ISO 字串、毫秒數、Date 皆可);不可解析者拋', async () => {
+        it('P4 since／until 比對 produced.at(含界;帶時差之時刻字串、毫秒數、Date 皆可);不可解析者拋', async () => {
             const [e1, e2] = await entries()
             assert.deepEqual((await queryOf({ since: e2.produced.at })).map((x) => x.version), [2])
             assert.deepEqual((await queryOf({ until: e1.produced.at })).map((x) => x.version), [1])
@@ -320,6 +320,51 @@ describe('unit-extract-provenance', function() {
             assert.deepEqual((await queryOf({ since: '2999-01-01T00:00:00+08:00' })).map((x) => x.version), [])
             await assert.rejects(() => queryOf({ since: 'not-a-time' }), /opt\.since 須為可解析之時間/)
             await assert.rejects(() => queryOf({ until: {} }), /opt\.until 須為可解析之時間/)
+        })
+
+        // 跨套件之產出鏈規格 §6:since／until 之時刻字串須帶 Z 或 ±hh:mm(使用端第 878 項;抓取套件之判準 msOfTimeTZ)——省略偏移者依主機時區解讀,同一條件在不同主機選出不同版本
+        it('P4 since／until 之時刻字串須帶時差:省略偏移、只給日期、寬鬆寫法、不存在之日期、陣列即拋(訊息不回顯值);帶 Z、毫秒、他時差之寫法照比時刻', async () => {
+            const [, e2] = await entries()
+            const bad = ['2026-11-08T10:00:00', '2026-11-08', '2026-11-08 10:00:00+08:00', '2026-11-08T10:00:00+0800', '2026-11-08T10:00+08:00', '2026/11/08 10:00:00', '2026-02-30T00:00:00Z', 'Nov 8, 2026', '1', '', '  ', ['2026-11-08T10:00:00+08:00']]
+            for (const v of bad) {
+                for (const k of ['since', 'until']) {
+                    await assert.rejects(() => queryOf({ [k]: v }), (x) => new RegExp(`opt\\.${k} 須為可解析之時間`).test(x.message) && !x.message.includes('2026-11-08T10'), `${k}=${JSON.stringify(v)}`)
+                }
+            }
+            const z = new Date(Date.parse(e2.produced.at)).toISOString() // Z、毫秒
+            const other = `${new Date(Date.parse(e2.produced.at) - 5 * 3600_000).toISOString().slice(0, 19)}-05:00` // 同一刻之他時差寫法
+            assert.deepEqual((await queryOf({ since: z })).map((x) => x.version), [2])
+            assert.deepEqual((await queryOf({ since: other })).map((x) => x.version), [2])
+            assert.deepEqual((await queryOf({ until: z })).map((x) => x.version), [1, 2], '含界')
+            assert.deepEqual((await queryOf({ since: null, until: undefined })).map((x) => x.version), [1, 2], 'null、undefined 不限')
+        })
+
+        it('P4 since／until 各只讀一次:驗的值即用的值(缺值之判定與轉換不重讀屬性)', async () => {
+            const dirs = flow2.info().dirs
+            for (const k of ['since', 'until']) {
+                let n = 0
+                const opt = { dirs }
+                Object.defineProperty(opt, k, { enumerable: true, get: () => (++n === 1 ? '2026-11-08T10:00:00' : null) })
+                await assert.rejects(() => withStores(flow2, (s) => coreVersionsByProvenance(s, opt)), new RegExp(`opt\\.${k} 須為可解析之時間`), k)
+                assert.equal(n, 1, `${k} 只讀一次`)
+            }
+        })
+
+        it('P4 已存之 produced.at 不帶時差(手改之舊值)者:有時刻條件時不符(不依主機時區猜);無時刻條件時照列', async () => {
+            const [core] = await coresOf(flow2)
+            const file = `${flow2.info().dirs.core}/${core.id}.state.json`
+            const before = fs.readFileSync(file, 'utf8')
+            try {
+                const st = JSON.parse(before)
+                st.changelog[0].produced.at = '2026-11-08T05:00:00'
+                fs.writeFileSync(file, `${JSON.stringify(st, null, 2)}\n`)
+                assert.deepEqual((await queryOf({})).map((x) => x.version), [1, 2])
+                assert.deepEqual((await queryOf({ since: '2000-01-01T00:00:00Z' })).map((x) => x.version), [2])
+                assert.deepEqual((await queryOf({ until: '2999-01-01T00:00:00Z' })).map((x) => x.version), [2])
+            }
+            finally {
+                fs.writeFileSync(file, before)
+            }
         })
 
         it('P4 輸入檢核:stores 缺 cores.select、opt.dirs 缺 core／state 即拋', async () => {

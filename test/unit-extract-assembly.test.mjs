@@ -441,6 +441,9 @@ describe('unit-extract-assembly', function() {
             assert.equal(build({ lock: false }).info().lockFile, null)
             assert.equal(build({ clock: FIXED_CLOCK }).info().clock, FIXED_CLOCK)
             assert.match(build({ timeZone: 'UTC' }).info().clock.iso8(), /\+00:00$/)
+            // 自訂時鐘之 iso8() 須帶時差(抓取套件之總組裝共用件於建構期取一次驗之;待判期限與各時刻之比較依之)
+            for (const iso of ['2026-01-02T03:04:05', '2026-01-02', 'T0']) assert.throws(() => build({ clock: { ...FIXED_CLOCK, iso8: () => iso } }), /invalid cfg\.clock\.iso8\(\)/, iso)
+            assert.ok(build({ clock: { ...FIXED_CLOCK, iso8: () => '2026-01-02T03:04:05+08:00' } }))
         })
 
         it('集合:notes、cores、relations、holds、checks 必開(判不了者須有處登錄、已檢者須有處記錄;cfg 無 holds／checks 鍵);docs 選開——預設不開;true 或集合名才開(附於必開五者之後);集合名與 lmdb.cls 不一致即拋;只給 lmdb.cls 不開', () => {

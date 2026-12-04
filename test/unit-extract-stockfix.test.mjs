@@ -392,6 +392,132 @@ describe('unit-extract-stockfix', function() {
         })
     })
 
+    // 時刻參數須帶時差(抓取套件之判準 msOfTimeTZParam:YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm;使用端第 878 項):
+    //   套用之處置時刻於任何讀寫之前驗——期限在最後一段(修不了之登錄)才算,不合者若到該處才拋,前面之核心已改寫、結案已落地
+    describe('時刻參數須帶時差', function() {
+
+        /** 資料夾下全部檔之內容(遞迴;鍵為相對路徑) */
+        const stateFilesOf = (root, base = root, out = {}) => {
+            for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+                const f = path.join(root, e.name)
+                if (e.isDirectory()) stateFilesOf(f, base, out)
+                else out[path.relative(base, f).replace(/\\/g, '/')] = fs.readFileSync(f, 'utf8')
+            }
+            return out
+        }
+        /** 套用入口之全部寫入面:核心(狀態／md)、各集合(記錄、待判)、處置帳(在 dirs.state 下) */
+        const writeSurfaceOf = (env) => ({ files: stateFilesOf(path.dirname(env.dirs.state)), stores: Object.fromEntries(Object.entries(env.stores).map(([k, s]) => [k, s._dump()])) })
+        /** 一次套用觸發全部三段寫入:核心之修正(core-a)、已不再違反之結案(core-b)、修不了之登錄(core-d 之簡體,不在修正之列) */
+        const threePhaseEnv = (o = {}) => {
+            const env = mkEnv({ holds: [openHold('core', 'core-b', 'ES3')], ...o })
+            const sd = simple('core-d', '丁')
+            sd.claims[0].text = '丁之规则'
+            createCoreStore({ dir: env.dirs.coreState }).save('core-d', sd, { expectRev: null })
+            writeMd(`${env.dirs.core}/core-d.md`, { concept: '丁' }, '# 核心知識：丁\n')
+            env.stores.cores.replace({ id: 'core-d', concept: '丁', version: 1, noteCount: 1, file: `${env.dirs.core}/core-d.md`, status: 'active' })
+            const plan = {
+                items: [{ object: 'core', id: 'core-a', stds: ['ES3'] }],
+                resolvable: [{ key: 'core:core-b:ES3', id: 'core-b', std: 'ES3' }],
+                unfixable: [{ id: 'core-d#C1', std: 'ES3', detail: '轉不了' }],
+            }
+            return { env, plan }
+        }
+        /** 各集合之方法呼叫記入 calls(拒收須先於任何讀寫,不只不改寫) */
+        const spiedStoresOf = (stores, calls) => Object.fromEntries(Object.entries(stores).map(([k, store]) => [k, new Proxy(store, {
+            get: (t, p) => {
+                if (typeof t[p] !== 'function') return t[p]
+                return (...a) => {
+                    calls.push(`${k}.${String(p)}`)
+                    return t[p](...a)
+                }
+            },
+        })]))
+        const unwritten = async (env, plan, opt, re, msg) => {
+            const before = writeSurfaceOf(env)
+            const calls = []
+            await assert.rejects(() => applyCoreStockFix({ ...env.deps, stores: spiedStoresOf(env.stores, calls) }, plan, opt), re, msg)
+            assert.deepEqual(writeSurfaceOf(env), before, `${msg}:任何資料不改寫`)
+            assert.deepEqual(calls, [], `${msg}:拒收先於任何集合之讀寫`)
+        }
+
+        it('夾具之鑑別力:帶時差之處置時刻下,三段寫入(核心修正、結案、修不了之登錄)確實發生', async () => {
+            const { env, plan } = threePhaseEnv()
+            const before = writeSurfaceOf(env)
+            const r = await applyCoreStockFix(env.deps, plan, { at: AT })
+            assert.deepEqual([r.applied.map((x) => x.id), r.resolved, r.held.map((x) => x.key), r.errors], [['core-a'], ['core:core-b:ES3'], ['core:core-d:ES3'], []])
+            assert.deepEqual(r.rows.map((x) => x.object), ['core', 'hold-resolved', 'hold'])
+            assert.notDeepEqual(writeSurfaceOf(env), before)
+        })
+
+        it('省略偏移(及只給日期、寬鬆寫法、代號、非字串)之 opt.at → 於任何讀寫前拒收,任何資料不改寫', async () => {
+            const { env, plan } = threePhaseEnv()
+            const bad = ['2026-10-11T09:00:00', '2026-10-11', '2026-10-11 09:00:00+08:00', '2026-10-11T09:00:00+0800', '2026-10-11T09:00+08:00', '2026-02-30T09:00:00+08:00', '2026/10/11 09:00:00', 'T0', '  ', 20261011090000, 0, false, {}, new Date('2026-10-11T01:00:00Z'), ['2026-10-11T09:00:00+08:00']]
+            for (const at of bad) await unwritten(env, plan, { at }, /^Error: invalid opt\.at: must be a time string with timezone/, `opt.at=${JSON.stringify(at)}`)
+        })
+
+        it('未給 opt.at 而 deps.clock.iso8() 不帶時差(或非字串)→ 於任何讀寫前拒收,任何資料不改寫;時鐘回空值取現在(UTC,帶 Z)', async () => {
+            const { env, plan } = threePhaseEnv()
+            for (const v of ['2026-10-11T09:00:00', '2026-10-11', 12345]) {
+                const deps = { ...env.deps, clock: { ...clockAt(AT), iso8: () => v } }
+                await unwritten({ ...env, deps }, plan, {}, /^Error: invalid deps\.clock\.iso8\(\): must be/, `iso8()=${JSON.stringify(v)}`)
+                await unwritten({ ...env, deps }, plan, { at: '' }, /invalid deps\.clock\.iso8\(\)/, `opt.at='' 視為未給,iso8()=${JSON.stringify(v)}`)
+            }
+            const r = await applyCoreStockFix({ ...env.deps, clock: { ...clockAt(AT), iso8: () => '' } }, { items: [] }, {})
+            assert.match(r.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+        })
+
+        // 核心寫入器另取時鐘值作投影時刻(dirty 標記、筆記之 extractedAt;只寫入、不解讀),故不檢
+        it('opt.at 給了者不檢時鐘值:含核心修正之套用照常完成,處置時刻為 opt.at', async () => {
+            const { env, plan } = threePhaseEnv()
+            const r = await applyCoreStockFix({ ...env.deps, clock: { ...clockAt(AT), iso8: () => '2026-10-11T09:00:00' } }, plan, { at: AT })
+            assert.deepEqual([r.at, r.applied.map((x) => x.id), r.errors], [AT, ['core-a'], []])
+        })
+
+        it('期限超出年份 9999 者亦於任何讀寫前拒收(RangeError),任何資料不改寫', async () => {
+            const { env, plan } = threePhaseEnv()
+            await unwritten(env, plan, { at: '9999-12-31T00:00:00+08:00' }, /^RangeError: invalid days/, '期限超出年份')
+        })
+
+        it('帶時差之各寫法(±hh:mm、Z、毫秒)照收;undefined／null／空字串之 opt.at 視為未給(取時鐘)', async () => {
+            for (const at of ['2026-10-11T09:00:00+08:00', '2026-10-11T01:00:00Z', '2026-10-11T01:00:00.250Z', '2026-10-11T09:00:00.250-05:30']) {
+                const { env, plan } = threePhaseEnv()
+                const r = await applyCoreStockFix(env.deps, plan, { at })
+                assert.deepEqual([r.at, r.errors, r.held.length], [at, [], 1], at)
+                assert.equal((await env.stores.holds.get('core:core-d:ES3')).deadline, extractHoldDeadlineOf(at), at)
+            }
+            for (const at of [undefined, null, '']) {
+                const { env } = threePhaseEnv()
+                assert.equal((await applyCoreStockFix(env.deps, { items: [] }, { at })).at, AT, `opt.at=${JSON.stringify(at)}`)
+            }
+        })
+
+        it('opt.at 只讀一次:驗的值即用的值', async () => {
+            const { env, plan } = threePhaseEnv()
+            let n = 0
+            const opt = {
+                get at() {
+                    n++
+                    return n === 1 ? AT : '2026-10-11T09:00:00'
+                },
+            }
+            const r = await applyCoreStockFix(env.deps, plan, opt)
+            assert.deepEqual([n, r.at, r.errors], [1, AT, []])
+        })
+
+        it('讀處置帳之 since:省略偏移、只給日期、代號即拋 invalid opt.since;帶時差之寫法照篩(以時刻比較);空字串不篩', async () => {
+            const { env, plan } = threePhaseEnv()
+            await applyCoreStockFix(env.deps, plan, { at: AT })
+            for (const since of ['2026-10-11T09:00:00', '2026-10-11', 'T0', 5]) assert.throws(() => readCoreStockLedger(env.ledger, { since }), /^Error: invalid opt\.since/, JSON.stringify(since))
+            const n = (since) => readCoreStockLedger(env.ledger, { since }).length
+            assert.deepEqual([n('2026-10-11T01:00:00Z'), n('2026-10-11T09:00:00+08:00'), n('2026-10-11T09:00:00.001+08:00'), n(''), n(undefined)], [3, 3, 0, 3, 3])
+        })
+
+        it('待判期限之起點(extractHoldDeadlineOf)須帶時差(RangeError)', () => {
+            for (const v of ['2026-10-05T10:00:00', '2026-10-05', '', undefined]) assert.throws(() => extractHoldDeadlineOf(v), RangeError, String(v))
+            assert.equal(extractHoldDeadlineOf('2026-10-05T10:00:00+08:00'), '2026-11-04T02:00:00.000Z')
+        })
+    })
+
     describe('邊庫快照之連鎖處理器(edgeSeenSyncOf)', function() {
 
         it('字形修正:快照原與舊值同步者換為新值之簽章(回傳之 seen 併入關聯之帳列;flush 才寫回、改了才寫);不同步者不動;回退:快照仍為處置所換之值者換回;連鎖斷言比對快照與現值', async () => {

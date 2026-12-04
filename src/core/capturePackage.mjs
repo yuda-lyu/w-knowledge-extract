@@ -49,6 +49,8 @@ export {
     holdKey, putHold, resolveHold, listHolds, holdDeadlineOf, retryRequestedOf, pipelineDueOf, noteConsumedOf,
     stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, stockErrorOf,
     holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems,
+    // 帶時差之時刻字串(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm)之判準與參數檢查:接受時刻字串之公開參數一律取此,不自寫
+    msOfTimeTZ, msOfTimeTZParam,
     appendJsonlRows,
     // ── ⑧ 日誌契約:核心件(總組裝共用件之每輪序列、AI 調度層之事件、本機網路判斷)所發之字樣(本套件之契約以之組成)──
     CORE_LOG_KNOWN, CORE_LOG_MUST_SEE,

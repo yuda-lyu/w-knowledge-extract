@@ -18,7 +18,7 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { acquireLock, jsonClone as clone, makeProduced, normalizeConcept, pkgIdOf, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
+import { acquireLock, jsonClone as clone, makeProduced, msOfTimeTZParam, normalizeConcept, pkgIdOf, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
 import { coreForKey } from '../stores/conceptSelection.mjs'
 import { ARCHIVE_TAGS, coreAuxDirs, coreStoreOf } from '../stores/coreStore.mjs'
 import { createNoTopCache } from '../stores/contentCache.mjs'
@@ -58,11 +58,12 @@ export const ROLLBACK_REFUSED = Object.freeze({
  * @param {Integer} [opt.staleMs] 輸入取鎖時持鎖者未宣告陳舊期限所用之毫秒數
  * @param {String} [opt.stamp] 輸入封存檔名之時間戳，預設 clock.stamp8()
  * @param {String} [opt.by='api'] 輸入執行者(待判結案之處置方式記之)
- * @param {Object} [opt.clock] 輸入時鐘(取 iso8、stamp8)，未給依預設時區
+ * @param {Object} [opt.clock] 輸入時鐘(取 iso8、stamp8)，未給依預設時區；iso8() 為寫入時刻(產出鏈之格式:YYYY-MM-DDTHH:mm:ss±hh:mm,不收 Z 與毫秒)
  * @param {Boolean} [opt.dryRun=false] 輸入預演:只驗可否回退並回 plan,不寫任何東西
  * @returns {Promise} 回傳 Promise，resolve 回傳 { ok:Boolean, notFound?:Boolean, locked?:Boolean, refused?:String(ROLLBACK_REFUSED 之值), dryRun?:Boolean, concept, coreId,
  *   fromVersion, toVersion, archived:Array(被回退之版本之封存檔), holdsResolved:Array(結案之登錄鍵), produced?:Object(寫入 changelog 之產出鏈), plan?:{ coreId, fromVersion, toVersion, archive:Boolean, holds:Array }(預演), messages:Array }
- * @throws {Error} stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState 時拋出
+ * @throws {Error} stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState 時拋出;時鐘之寫入時刻非帶時差之時刻字串
+ *   (invalid opt.clock.iso8(): …)或不合產出鏈之格式時拋出(任何寫入前;預演不取時刻、不檢)
  * @example
  * need test in nodejs.
  *
@@ -127,13 +128,16 @@ export async function rollbackCore(stores, conceptArg, opt = {}) {
             return { ok: true, dryRun: true, ...info, archived: [], holdsResolved: [], plan: { coreId: id, fromVersion: from, toVersion: to, archive: true, holds: holdsToClose.map((h) => h.id) }, messages }
         }
 
+        // 寫入時刻先驗、產出鏈先組(不呼叫 AI;輪次外 stamp 為 null),皆於任何寫入前:時鐘值須帶時差(null、undefined 在 makeProduced 視為未給而取現在,
+        //   原值到寫投影時才拋——狀態已回退);帶時差而非產出鏈之格式(Z、毫秒)由 makeProduced 拒。不合即拋,不留封存複本
+        msOfTimeTZParam(at, 'opt.clock.iso8()', { required: true })
+        const produced = makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at })
         // ③被回退之版本封存(複本;主檔仍在)
         const snap = store.snapshot(id, ARCHIVE_TAGS.rollback, stamp)
         const archived = snap ? [snap.replace(/\\/g, '/')] : []
         messages.push(archived.length ? `已封存被回退之 v${from}：${archived[0]}` : `無狀態檔複本可封存（v${from}）`)
-        // ④回退後之狀態:.prev 之內容＋一筆 rollback 之 changelog(產出鏈:不呼叫 AI;輪次外 stamp 為 null);renderHashes 取現版者(磁碟上之 md 即現版所渲染——
+        // ④回退後之狀態:.prev 之內容＋一筆 rollback 之 changelog(produced 見上);renderHashes 取現版者(磁碟上之 md 即現版所渲染——
         //   否則手改偵測把現版之 md 當成手改而另存)
-        const produced = makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at })
         const restored = clone(prev.state)
         const lastBatch = Array.isArray(restored.changelog?.[restored.changelog.length - 1]?.batch) ? restored.changelog[restored.changelog.length - 1].batch : []
         restored.changelog = [...(Array.isArray(restored.changelog) ? restored.changelog : []), { version: to, at, mode: 'rollback', batch: [...lastBatch], from, by, produced }]

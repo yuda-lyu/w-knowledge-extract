@@ -191,6 +191,18 @@ describe('unit-extract-rollback', function() {
             assert.match(r.messages.join('｜'), /預演：將回退「視差量測」v2 → v1/)
         })
 
+        // 回退之寫入時刻交產出鏈(本地時區秒位 ±hh:mm;不收 Z 與毫秒),不合者拋;須先於封存複本等任何寫入(否則留下未回退之封存檔)
+        it('opt.clock 之 iso8() 不合寫入時刻之格式(省略偏移、不存在之日期、Z、空值、非字串)→ 於任何寫入前拋,不留封存複本、不回退', async () => {
+            const before = await fingerprint()
+            // 不帶時差之字串與非字串(含 null、undefined——產出鏈之 makeProduced 視為未給而取現在,原值寫入投影時才拋,狀態已回退)由時刻判準拒;
+            //   帶時差而非產出鏈格式(Z)者由 makeProduced 拒
+            const cases = [['2026-11-08T12:00:00', /invalid opt\.clock\.iso8\(\)/], ['2026-02-30T12:00:00+08:00', /invalid opt\.clock\.iso8\(\)/], ['', /invalid opt\.clock\.iso8\(\)/], [null, /invalid opt\.clock\.iso8\(\)/], [undefined, /invalid opt\.clock\.iso8\(\)/], [20261108120000, /invalid opt\.clock\.iso8\(\)/], ['2026-11-08T12:00:00Z', /invalid o\.at/]]
+            for (const [iso, re] of cases) {
+                await assert.rejects(() => roll({ clock: { iso8: () => iso, stamp8: () => '20261108120000' } }), re, String(iso))
+                assert.equal(await fingerprint(), before, `${String(iso)}:不改任何東西`)
+            }
+        })
+
         it('輸入檢核:stores 缺本函數用到之集合方法、opt.dirs 缺 core／state、opt.domain 缺 renderState、holds 缺方法即拋', async () => {
             const dom = flow.info().domains.extract
             const okStores = () => ({ cores: { select: async () => [], replace: async () => {} }, notes: { select: async () => [] }, holds: { get: async () => null, replace: async () => {}, select: async () => [] } })

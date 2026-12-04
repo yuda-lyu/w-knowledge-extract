@@ -274,7 +274,7 @@ console.log(report.ok, report.summaryFile) //核心 md 寫入 d:/my-kb/knowledge
 |---|---|---|
 | 路徑 | `workDir`(必填)、`dirs`(逐鍵:`db`、`log`、`tmp`、`state`、`knowledge`、`core`、`coreState`) | `<workDir>/db` 等;核心 md `<workDir>/knowledge/core`(不隨 `knowledge` 之覆寫移動);狀態檔目錄 `coreState` 未給者＝(覆寫後之)`core`——只覆寫 `core` 者狀態與 md 不分家 |
 | 管線名 | `name`(日誌之管道名與執行摘要 `run.json` 之 `name`;非空字串) | `'知識提煉'` |
-| 時鐘 | `timeZone`(IANA 時區)、`clock`(整組置換) | `'Asia/Taipei'` |
+| 時鐘 | `timeZone`(IANA 時區)、`clock`(整組置換;`iso8()` 須回帶時差之時刻字串,建構期取一次驗之) | `'Asia/Taipei'` |
 | 語言 | `lang`(BCP 47 代碼;抓取套件之 `resolveLocale`):覆核類提示詞之理由語言句、核心標準 ES3 之適用(只有繁體中文有字形標準——其餘語言掃描逐條目列「不適用」、操作守門與存量處置不轉字形)、概念鍵之繁簡折疊(中文才折)。每輪依賴 `deps.locale` 與 `info().locale` 為解析後之語言設定;`createExtractDomain` 收 `opt.locale`;純函數(`checkCore`、`guardOps`、`coreFixOf`)收 `ctx.locale`,未給即正體 | `'zh-TW'` |
 | 設定 | `ai`、`extract`(見 §5) | `core/extractSettings.mjs` |
 | 資料 | `data.vocab`(見 §6) | 中立之預設詞彙 |
@@ -491,13 +491,26 @@ const rt = createExtractRuntime(cfg, settings, {
 
 皆為具名匯出。**寫入者由呼叫端負責取執行鎖(與管線互斥)、備份與同意**。
 
+**時刻字串須帶時差**:下列參數之時刻字串只收 `YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm`;省略偏移、只給日期、寬鬆寫法(空白分隔、`+hhmm`、不存在之日期)即拋,且先於讀寫——同一輸入之結果與主機時區無關。
+
+| 參數 | 未給時 | 不合時 |
+|---|---|---|
+| `applyCoreStockFix` 之 `opt.at`(帳列、沿革、待判之登錄時刻與期限起點) | `undefined`／`null`／空字串:取 `deps.clock.iso8()`(回假值〔`''`、`null`、`undefined`、`0` 等〕者取現在,同抓取套件 `stockAtOf`;其餘須同格式)或現在 | `Error`(`invalid opt.at`／`invalid deps.clock.iso8()`);期限超出年份 9999 拋 `RangeError`;任何資料不改寫 |
+| `readCoreStockLedger` 之 `since` | 不篩(`undefined`／`null`／空字串) | `Error`(`invalid opt.since`);帳列之 `at` 非帶時差者(手改之舊值)依字面比較 |
+| `coreVersionsByProvenance` 之 `since`／`until`(另收毫秒數與 `Date`) | 不限(`undefined`／`null`) | `Error`;已存之 `produced.at` 不帶時差(手改之舊值)者,有時刻條件時不符 |
+| `extractHoldDeadlineOf` 之 `nowIso` | 必給 | `RangeError` |
+| `cfg.clock` 之 `iso8()` 回傳值 | 依 `timeZone` 建立 | 建構期 `Error`(`invalid cfg.clock.iso8()`) |
+| `rollbackCore` 之 `clock.iso8()`(寫入時刻,產出鏈格式 `±hh:mm`、不收 `Z` 與毫秒) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);任何寫入前(不留封存複本、不回退;`dryRun` 不取時刻) |
+
+自行直接組子階段(不經 `createKnowledgeExtract`)或給維運件自備時鐘者,`iso8()` 亦須帶時差(`genClockTZ` 之產物即是)。只寫入、不解讀之時刻(`planCoreStockFix`／`rollbackCoreStockFix` 之 `opt.at`、`requestRebaseline` 之 `at`、`regenCore`／`reviveClaims` 之時鐘值、`applyCoreStockFix` 已給 `opt.at` 時核心寫入器另取之時鐘值)不檢。`opt.at` 為 `Z` 或毫秒寫法時,`changelog` 之 `produced.at` 取本機現在(產出鏈格式不收 `Z`、毫秒),帳列與待判仍記給定值。
+
 | 函數 | 寫入 | 做什麼 |
 |---|---|---|
 | `previewRecheck({ stores, dirs, domain, relateDomain, settings? })` | 否 | 預覽重審項(內容變更、新衝突、衝突被撤銷;開啟關聯變更之影響者另列關聯變更與夥伴) |
 | `requestRebaseline(dirs, at, ids, { by })`、`rebaselineIdsOf(dirs, { onError, stamp })` | 是／否 | 指示下一輪以現值重設內容基準(大量格式變動而非內容修訂時;內容變更守門所指);讀名單(壞檔回 [] 並回報;給 `stamp` 者並隔離壞檔,不給只回報、不改檔) |
 | `regenCore(stores, concept, { dirs, lockFile, staleMs, stamp, by, clock, dryRun })`、`listCores(stores)` | 是 | 打掉重練一個核心(刪核心記錄、封存狀態與 md、結案其未結待判並記重練意圖〔管線下一輪開工時清其失敗帳與影響留待〕——`stores.holds` 必給;下一輪以現有筆記從頭重練,筆記與其 `extractedAt` 不動;`lockFile` 給了即取鎖〔`staleMs` 為持鎖者未宣告陳舊期限時所用〕;`dryRun` 只回將封存之檔、將刪之記錄與將結案之待判,不寫)／列出核心 |
 | `rollbackCore(stores, concept, { dirs, domain, toVersion, lockFile, staleMs, stamp, by, clock, dryRun })` | 是 | 令一個核心回退至較早之版本(**只能回到上一份狀態 `.prev` 之版本**,即緊接於升版之後之前一版;不是者回 `{ ok:false, refused }`——`no-core`、`state-unreadable`、`no-prev`、`to-version-invalid`、`to-version-not-lower`、`version-unavailable`、`prev-mismatch`,不改任何東西)。被回退之版本先封存為狀態檔複本(`<state>/core/archive/<id>.state.json.rollback-<時戳>`);寫回 `.prev` 之內容並於 `changelog` 記一筆 `mode:'rollback'`(其 `produced.stage` 為 `rollback`、不呼叫 AI 故 `seat`／`provider` 同時 `null`、輪次外故 `stamp` 為 `null`);md 與核心記錄重渲染(須給 `domain`＝管線所用者,如 `flow.info().domains.extract`;回退後之 md 與該版當時之 md 逐位元組相同);該核心之未結待判結案(同 `regenCore`)。被回退之版本所消化之筆記回到未消化,下一輪依既有選篇規則重新處理。`stores.holds` 必給;`lockFile`／`dryRun` 同 `regenCore` |
-| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界);無 `produced` 之舊記錄不出現。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
+| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界;字串須帶時差,另收毫秒數與 `Date`);無 `produced` 之舊記錄不出現。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
 | `reviveClaims(deps, { core, ids, by, ruling, stamp, lockFile, staleMs })` | 是 | 還原可還原之撤回(存量覆核之「覆核無出處支持」、失撐之「出處已撤他篇無支持」)——使用者複核後裁示主張成立時;結案相關待判、寫檢核紀錄(使用者裁示)、記沿革;`changelog` 該筆(`mode: 'revive'`)帶 `produced`(`stage: 'standards-fix'`、`seat`／`provider` 為 `null`),`stamp` 由 `opt.stamp` 給(輪次內之呼叫者給 `ctx.stamp`,未給＝`null`;不合式即拋、未寫入);`lockFile`(`staleMs`)給了即取鎖。deps:`{ stores:{ notes, cores, holds, checks }, dirs, domain, clock?, log?, locale? }` |
 | `planCoreStockFix(deps, { stds, ids, limit, material, at })` → `applyCoreStockFix(deps, plan, { material, at, stamp, ledgerFile, onRow })` → `verifyCoreStockChain(deps, rows)`;`rollbackCoreStockFix(deps, rows, { at, ledgerFile, acceptCurrent })`(回退＝撤銷:核心之版次仍＝處置後者才寫回,其後被改寫者報 `conflicts`、不覆寫;`acceptCurrent` 記取代列)、`readCoreStockLedger(file, { since, at, allowBad })` | apply／rollback 時 | 核心之存量處置(預演 → 套用 → 回驗;回退逐列):可確定性修正者修正並記處置帳(抓取套件之帳協定,四工作與宿主同一本帳;讀帳遇無法解析之列即拒,`allowBad` 才略過;失敗之件逐件隔離、記 `{ id, object, error }`;升版者之 `changelog` 該筆〔`mode: 'stock-fix'`〕帶 `produced`〔`stage: 'standards-fix'`、`seat`／`provider` 為 `null`〕,`stamp` 由 `opt.stamp` 給〔未給＝`null`;不合式即拋、未寫入未記帳〕),修不了者一核心一標準登錄使用者待判;`coreFixOf(state, ctx)` 為單一核心之修正(`ctx.produced` 選給);`edgeSeenSyncOf(dirs)` 掛於關聯之邊存量處置(邊庫快照同步) |
 | `auditExtractStandards(deps, opt)` | 否 | 符合度掃描(§14) |
@@ -615,6 +628,7 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 檢定標準 | `unit-extract-{standards,opstandards,registry,audit,stockfix,support,orphan,dispute,synonym,irreversible}` | 各標準之純函數與入口、登記、符合度掃描、存量處置、各判定小組;不可逆操作之涵蓋表(撤銷與重新收件兩契約) |
 | 物件與組裝 | `unit-extract-object`、`unit-extract-assembly`、`unit-extract-entry`、`unit-extract-package` | 物件之子階段序列與固定格式摘要;總組裝與執行期件之逐鍵檢核、domain 與提示詞、啟用功能之檢核、工作流入口、網路判斷、席位與調度層事件、每輪掃描;入口匯出;**套件邊界、依賴、發布面(不設 `exports`／`files`、不提供 `.npmignore`、`npm pack --dry-run` 之打包清單含 `sgud/` 與 `test/tools/`、`LICENSE`)、範例 `g.mjs` 離線可執行且 README 含其全文,與發布內容(含隨包發布之 `test/tools`)不帶宿主之痕跡、撞名、舊名、沿革與面向使用者之字樣(判準取抓取套件之 `test/tools/historyMarks`,四套件同一份)、預設領域中立、層序、區域同名件、測試檔之隔離與暫存根、測試檔不另定義共用件之名、橋接之發布後指定詞、本表與實際測試檔之對帳** |
 | 契約與流程 | `unit-extract-log-contract`、`unit-flow-extract`、`unit-extract-contract`、`unit-extract-upstream-budget`、`unit-domain-terms` | 日誌字樣、正則與 report 鍵;真 LMDB 上四輪之完整流程;與摘要、關聯套件之資料契約;真上游之預算與斷網之歸類;領域中立之共用詞表 |
+| 時刻參數 | `unit-extract-time-zone` | 接受時刻字串之入口(`applyCoreStockFix`、`readCoreStockLedger`、`coreVersionsByProvenance`、`extractHoldDeadlineOf`)於 UTC、台北、紐約之子行程(探針 `test/tools/timeZoneProbe.mjs`)結果相同、省略偏移即拒;其餘各案分置於 `unit-extract-stockfix`、`unit-extract-provenance`、`unit-extract-rollback`、`unit-extract-assembly` |
 | 型別碼與產出鏈 | `unit-extract-reject-kinds`、`unit-extract-provenance`、`unit-extract-rollback` | 拒收／擋下／剔除／存疑之型別碼(單一來源、各判定分支逐碼觸發、日誌行與 `detail` 同源);核心版本之產出鏈(changelog 之 `produced`:各步席位與成交者、遞補與失敗、提示詞指紋、輪次 stamp)與依產出鏈取版本(`coreVersionsByProvenance`);不呼叫 AI 之確定性寫入(`standards-fix`:存量處置、撤出處／恢復、還原撤回)之產出鏈與 changelog 寫入站點全集(各站點案分置於 `unit-extract-stockfix`、`unit-extract-stage`、`unit-flow-extract`);核心之回退(`rollbackCore`) |
 | 評分 | `unit-extract-bench`、`unit-bench-wf-concept`、`unit-bench-wf-audit-cases`、`api-extract-bench-ai` | 評分角色、題組與頁組法;工作流類八角色題組之概念名與準備期守門(`unit-bench-wf-concept`);審計謂詞與正式移除判準共用一份、審計與起草題組之材料守則(`unit-bench-wf-audit-cases`);真 AI(`WK_LIVE_AI=1` 且給 `WK_BENCH_OUT` 才跑) |
 
@@ -690,6 +704,13 @@ createKnowledgeExtract({
 ---
 
 ## Breaking changes
+
+**配合上游 `w-knowledge-capture` 1.0.72(時刻參數須帶時差)、`w-knowledge-summarize` 1.0.65、`w-knowledge-relate` 1.0.64、`wsemi` 1.9.99**
+
+- **接受時刻字串之參數須帶時差**(`YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm`;第 13 節之表),省略偏移或只給日期者改為拋(修前依主機時區解讀、寬鬆收下或靜默忽略):`applyCoreStockFix` 之 `opt.at` 與 `deps.clock.iso8()`(於任何讀寫之前拋,不改寫任何資料);`readCoreStockLedger` 之 `since`(修前非字串視為未給而回全部列);`coreVersionsByProvenance` 之 `since`／`until`(修前 `Date.parse` 之任何寫法皆收;毫秒數與 `Date` 照收);`extractHoldDeadlineOf` 之 `nowIso`;`cfg.clock` 之 `iso8()`(建構期拋)。
+- **`coreVersionsByProvenance`**:已存之 `produced.at` 不帶時差者(手改之舊值),給 `since`／`until` 時不符(修前依主機時區解讀)。
+- **`rollbackCore`**:時鐘值非帶時差之時刻字串或不合產出鏈之寫入時刻格式者,改於任何寫入前拋(修前:不合格式者已封存複本後才拋,留下封存檔;`null`／`undefined` 者已回退狀態後於寫投影時拋)。
+- **依賴下限**:`w-knowledge-capture` 1.0.72、`w-knowledge-summarize` 1.0.65、`w-knowledge-relate` 1.0.64、`wsemi` 1.9.99(開發用 `w-dispatch-ai` 1.0.138)。上游之其他改變(`wsemi` 之時刻函數不收數字字串等;摘要、關聯套件維運件之時刻參數)本套件之原始碼不取用其受影響之入口,行為不變;使用端直接呼叫該等維運件者見各該套件之 README。
 
 **配合上游 `w-dispatch-ai` 1.0.86、`w-knowledge-capture` 1.0.18、`w-knowledge-summarize` 1.0.15、`w-knowledge-relate` 1.0.14(冷卻、健康、預算之修正)**
 

@@ -15,7 +15,7 @@
 | `rulebook_bench.md` | EXT-35 工作流類八角色評分題組之概念名（逐案概念名全集、反向案與排除案、盤點指令）；EXT-36 審計謂詞與正式移除判準共用一份、審計與起草題組之材料守則（逐案改動、限制、指紋） |
 | `rulebook_prompt.md` | EXT-37 提示詞須以字面寫出程式以字面判讀之要求（站點全集：已套二處、未套十四項待 A/B、刻意不套；盤點指令） |
 | `rulebook_provenance.md` | EXT-38 拒收／擋下／剔除／存疑之型別碼（單一來源 `REJECT_KINDS`、六組、日誌行插入位置、站點全集〔碼 → 分支 file:line〕）；EXT-39 核心版本之產出鏈（changelog 之 `produced`；step 角色對照表；不呼叫 AI 之確定性寫入之 stage `standards-fix`；changelog 寫入站點全集〔5 站〕）；EXT-40 核心回退 `rollbackCore` 與依產出鏈取版本 `coreVersionsByProvenance`（既有能力盤點、規則、限制） |
-| 本檔 | 鐵則、EXT-23～37、盤點指令、測試清單 |
+| 本檔 | 鐵則、EXT-23～37、EXT-41、盤點指令、測試清單 |
 
 ## 已移出
 
@@ -52,7 +52,7 @@
 11. **發布面**（GEN-18）：`package.json` 之 `main` 指 `dist/w-knowledge-extract.umd.js`，**不設 `exports`／`files`**、**不提供 `.npmignore`**（npm 包＝git 版控內容：`src/`、`dist/`、`docs/`、`sgud/`、`test/`〔含 `test/tools/`〕、`toolg/` 隨包，`CLAUDE*.md` 由 `.gitignore` 排除）。守門：`unit-extract-package` ②〈發布面〉〈打包清單〉。
 12. **原始碼規範**：`src/` 每個匯出函數皆有說明、`@param`、`@returns`、`@example`（`// =>` 為實跑輸出；需真實儲存或 AI 者標 `need test in nodejs.`）；`node node_modules/jsdoc/jsdoc.js -c .jsdoc` 須成功；import 取 wsemi `wsemi/src/<函數>.mjs`、lodash-es 單函數路徑（本套件 `src/` 無直接 import）、node 內建模組在 `src/` 無前綴；`toolg/gDistRollup.mjs` 之 external／globals 自 `src/WKnowledgeExtract.mjs` 之 import 圖盤點（原則見該檔檔頭）。
 
-## 套件審計之規則（EXT-23～EXT-34）
+## 套件審計之規則（EXT-23～EXT-34；其後新增者依序附於末）
 
 每條：規則 → 盤點指令／判準 → 測試。
 
@@ -94,6 +94,11 @@
   - 測試：`unit-bench-wf-audit-cases`（本質、利弊帳、準備期、植入缺陷非爭議類、起草 kinds、note 同步）、`unit-extract-bench`（謂詞與單一來源交叉驗、`clean` 對稱、空 `ref`、不成立之說明）、`unit-extract-workflow`（`removalIssueOf`、`removalAllowed` 既有行為凍結、缺 `ref` 之意見含正式 `runPass`）。
 - **EXT-37 提示詞須以字面寫出程式以字面判讀之要求**：納入閘、守門或檢定標準以字面判讀（字串包含、固定清單、固定片語、整條層級之必備條件）而拒收、不採或交修訂之要求，起草提示詞須以同樣之字面寫出——模型照提示詞之字面做，提示詞只寫語意則語意正確之回覆仍被拒收，且越照範例做越失分；列表取自詞彙者由詞彙組出（不寫死、與程式判讀同一來源）；不改判定。已套二處：①dispute_add 整條須至少一個本批出處 sources（提示詞：至少一方要寫本批出處 sources，各方只引主張〔含同一差量之新主張 @名〕而整條無 sources 者會被拒收）；②param_add 弱證據參數之 conditions 須含限制語（ES13；提示詞列出 `selfLimitPhrases` ∪ `guide.extract.weakEvidence` 並註明程式以字面判讀、同義改寫不算）。其餘由程式字面判讀而提示詞未以字面寫出者之盤點（十四項，已核者標明）與判準見 `rulebook_prompt.md`——**只記帳，未改**（改提示詞須先以正式席位 A/B）。新增或修改程式端字面判讀時同輪回頭看該表。使用端需求出處：Gitea #90。
   - 測試：`unit-extract-domain`〈EXT-37〉四案（dispute_add 行含字面要求、與納入閘實際行為一致〔各方只引主張→拒收「無本批出處」，一方寫本批出處→落地〕、param_add 行之列表隨詞彙〔預設／測試詞彙／整鍵替換／`[]`／去重〕、所列限制語逐項經 `weakEvidenceProblem` 放行而同義改寫不放行）；`unit-extract-golden`（中立基準 `delta-draft`、`delta-draft-partial` 重產，覆寫重現同名兩檔手改，登錄於其檔頭【覆寫重現之手改紀錄】）。
+- **EXT-41 接受時刻字串之入口須帶時差、且於任何寫入前驗**（使用端第 878 項；配合抓取套件 1.0.72）：呼叫端給本套件、且其值會被**解讀**（解析、比較、算期限）之時刻字串，只收 `YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm`；判準取抓取套件之 `msOfTimeTZ`／`msOfTimeTZParam`（經 `core/capturePackage.mjs`），不自寫曆法或正則；給了而不合即拋、不回顯值；驗的值即用的值（只取一次）；解讀點在寫入之後者（待判期限在最後一段才算）須於入口先驗（含先算期限），不得寫到一半。
+  - 已套站點全集：`standards/stockFix` 之 `applyCoreStockFix`（`opt.at` 只讀一次、未給取時鐘值、期限先算；任何讀寫前）、`readCoreStockLedger` 之 `since`（抓取套件驗，非字串亦拒）；`ops/coreVersionsByProvenance` 之 `since`／`until`（字串須帶時差；毫秒數與 `Date` 為確定時刻照收）與已存 `produced.at`（不帶時差者有時刻條件時不符）；`ops/rollbackCore` 之寫入時刻（`msOfTimeTZParam` 必給＋`produced` 於封存複本之前組；`null`／`undefined` 亦拒——`makeProduced` 視為未給而取現在，原值到寫投影才拋）；`stores/extractHolds.extractHoldDeadlineOf`（抓取套件 `holdDeadlineOf`）；`createKnowledgeExtract` 之 `cfg.clock`（`resolveClockCfg` 建構期取一次驗）。
+  - 刻意不收：只寫入、入口不解讀（`planCoreStockFix`／`rollbackCoreStockFix` 之 `opt.at`、`requestRebaseline` 之 `at`、`regenCore`／`reviveClaims` 之時鐘值）；讀本套件自寫欄位或內部時鐘值之 `Date.parse`（`stages/*`、`standards/disputeCheck`／`recheck`、`stores/conceptSelection`）；毫秒數值參數（`nowMs`、`now`）；直接組子階段（不經總組裝）之 `deps.clock`（公開組裝路徑於建構期驗）。
+  - 盤點：`git grep -nE "Date\.parse\(|opt\.(at|since|until)\b|iso8\(\)|extractHoldDeadlineOf\(" -- src`——新增或改接受時刻字串之公開參數／設定鍵時同輪更新本條與 README §13 表。
+  - 測試：`unit-extract-stockfix`〈時刻參數須帶時差〉、`unit-extract-provenance`〈P4 since／until 之時刻字串須帶時差〉〈P4 已存之 produced.at 不帶時差〉、`unit-extract-rollback`〈opt.clock 之 iso8() 不合寫入時刻之格式〉、`unit-extract-assembly`（自訂時鐘）、`unit-extract-time-zone`（UTC／台北／紐約子行程，探針 `test/tools/timeZoneProbe.mjs`）。
 - **測試件與守門**：暫存根一律 `extractTestKit` 之 `tmpRoot`／`removeRoots`（`before` 內建、`after` 回驗；模組層以 TMP 建構之 env 延後實例化，`mkEnvIn` 拒非絕對路徑）；原始檔走訪取抓取 `sourceFilesOf`（根為 `src/`）、JSONL 讀取取 `readJsonlRows`、概念折疊還原一律 `resetConceptFold()`、失敗帳讀取 `ledgerOf`、替身 `scriptAi` 之 `netDown`／`skipped`、`noAi`／`blankAi`；橋接三檔檔頭【移植】指定詞「<上游>/src/<入口>」「<上游>/test/tools/<檔>」皆可映射；README §17 表＝實際 `test/*.test.mjs`；固定埠 8881（死埠）、8882（假埠）、8883～8889 保留；真 AI 評分之工作目錄與報表一律 `WK_BENCH_OUT`（專案外絕對路徑）；golden 中立組以 `test/tools/regen-golden.mjs` 重產（預設預演、`GOLDEN_WRITE=1` 才寫；覆寫組 16 檔不可重產）。
   - 測試：`unit-extract-package` ⑧（暫存根、單例不跨檔汙染、測試檔不另定義共用件之名、橋接映射、README §17 ↔ 檔、固定埠與暫存敘述；各含判準自檢）、`unit-extract-golden`「重產工具」三案。
 
@@ -118,4 +123,5 @@
 - 模組之直接案、失敗路徑、不可逆涵蓋表：`unit-extract-direct`（相似度閾值邊界、候選十件、opGuards、parse、提示詞四件、`bodyHashOf`、重審理由常數）、`unit-extract-failpaths`（四態於段層、高水位、投影補正、分身補完、維護失敗四站、專步斷網、並行共寫、reviveClaims CAS／半套、手改另存、步 × 到點表、失敗帳寫入失敗）、`unit-extract-irreversible`（`TERMINAL_OPS` × 套用／待審／拒絕／還原之涵蓋表、撤銷與重新收件兩契約）
 - 評分：`unit-extract-bench`、`unit-bench-wf-concept`（工作流類八角色題組之概念名與守門）；真 AI：`api-extract-bench-ai`（`WK_LIVE_AI=1` 且 `WK_BENCH_OUT`）
 - 型別碼與產出鏈（EXT-38～40，條文在 `rulebook_provenance.md`）：`unit-extract-reject-kinds`（型別碼清單、各判定分支逐碼觸發、原始碼掃描、日誌行↔detail↔stats 同源）、`unit-extract-provenance`（changelog 之 produced、stamp、遞補與 failures、promptFp、regen-core、依產出鏈取版本）、`unit-extract-rollback`（rollbackCore 之成功、拒收、預演）
-- 以上共 46 個 `test/*.test.mjs`；工具（`test/tools/`，不帶 `.test.`）：`extractTestKit`（`tmpRoot`／`removeRoots`、`buildTestExtractor`、`landNote`）、`extractKit`（`scriptAi`、`mkEnvIn`、`ledgerOf`、`noAi`／`blankAi`、`ANN`、`clock`）、`promptInputs`、`quantVocab`、三橋接 `captureForTest`／`summarizeForTest`／`relateForTest`、`regen-golden.mjs`；README §17 之表與本清單須與實際檔一致（`unit-extract-package` ⑧ 守 README；本清單人工對）
+- 時刻參數（EXT-41）：`unit-extract-time-zone`（其餘各案分置於 `unit-extract-stockfix`、`unit-extract-provenance`、`unit-extract-rollback`、`unit-extract-assembly`）
+- 以上共 47 個 `test/*.test.mjs`；工具（`test/tools/`，不帶 `.test.`）：`extractTestKit`（`tmpRoot`／`removeRoots`、`buildTestExtractor`、`landNote`）、`extractKit`（`scriptAi`、`mkEnvIn`、`ledgerOf`、`noAi`／`blankAi`、`ANN`、`clock`）、`promptInputs`、`quantVocab`、三橋接 `captureForTest`／`summarizeForTest`／`relateForTest`、`regen-golden.mjs`、`timeZoneProbe.mjs`（時區探針）；README §17 之表與本清單須與實際檔一致（`unit-extract-package` ⑧ 守 README；本清單人工對）

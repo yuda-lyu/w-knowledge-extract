@@ -106,7 +106,7 @@ const AI_NEED = Object.freeze(['getWkf', 'seatSpec', 'recordCall'])
  * @param {String} [cfg.name] 輸入管線名(日誌之管道名與執行摘要 run.json 之 name)，未給用內建名「知識提煉」
  * @param {Object} [cfg.dirs] 輸入目錄逐鍵覆寫(鍵:db、log、tmp、state、knowledge、core、coreState;coreState 未給者＝core)
  * @param {String} [cfg.timeZone='Asia/Taipei'] 輸入 IANA 時區(日誌時間戳、檔名、時刻之基準;不依系統時區)
- * @param {Object} [cfg.clock] 輸入時鐘物件(wsemi 之 genClockTZ 產物)，給了即不依 timeZone 建立
+ * @param {Object} [cfg.clock] 輸入時鐘物件(wsemi 之 genClockTZ 產物)，給了即不依 timeZone 建立;iso8() 須回帶時差之時刻字串(建構期取一次驗之,不合即拋)
  * @param {String} [cfg.lang='zh-TW'] 輸入語言設定(BCP 47 代碼;抓取套件之 resolveLocale):覆核類提示詞之輸出語言句、核心標準 ES3 之適用(只有繁體中文有字形
  *   標準,其餘語言列不適用、操作守門不轉字形)、概念鍵之繁簡折疊(中文才折)依之;預設繁體中文
  * @param {Object} [cfg.data] 輸入資料 { vocab:詞彙覆寫 }(鍵見 core/vocab/extractVocab 之 EXTRACT_VOCAB_KEYS)
