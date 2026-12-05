@@ -1,19 +1,19 @@
 {
   "name": "w-knowledge-extract",
-  "version": "1.0.85",
+  "version": "1.0.86",
   "main": "dist/w-knowledge-extract.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "w-knowledge-capture": "^1.0.73",
-    "w-knowledge-relate": "^1.0.65",
-    "w-knowledge-summarize": "^1.0.66",
-    "wsemi": "^1.9.103"
+    "w-knowledge-capture": "^1.0.74",
+    "w-knowledge-relate": "^1.0.66",
+    "w-knowledge-summarize": "^1.0.67",
+    "wsemi": "^1.9.104"
   },
   "devDependencies": {
-    "w-data-pipeline": "^1.0.73",
-    "w-dispatch-ai": "^1.0.140",
-    "w-orm-lmdb": "^1.0.103",
-    "w-package-tools": "^1.1.34"
+    "w-data-pipeline": "^1.0.74",
+    "w-dispatch-ai": "^1.0.141",
+    "w-orm-lmdb": "^1.0.104",
+    "w-package-tools": "^1.1.35"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
