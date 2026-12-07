@@ -8,8 +8,384 @@ A general-purpose pipeline for knowledge extraction: building per-concept core k
 [![npm download](https://img.shields.io/npm/dm/w-knowledge-extract.svg)](https://npmjs.org/package/w-knowledge-extract) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-knowledge-extract.svg)](https://www.jsdelivr.com/package/npm/w-knowledge-extract)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-knowledge-extract/global.html).
+## 定位
+通用知識提煉之管線:核心知識提煉、變更更新與檢定標準
+
+## 何時用 / 不適用
+- 適用:要自知識筆記與筆記間之關聯,為筆記累積達門檻(以主標籤計,預設 6 篇)之概念各提煉一份核心知識(主張、參數、爭議、待解問題與本質)。
+- 適用:新筆記累積成批、或已提煉之筆記內容變更時,要更新受影響之核心(新判或撤銷之衝突會觸發重審;其他關聯變更之影響預設關,見第 1 節)。
+- 適用:要以檢定標準剔除不合格之內容,對立之結論以爭議並陳(由程式判定之標準預設生效;出處支持覆核等由判定小組執行者預設關)。
+- 不適用:抓取文章、逐篇摘要成筆記(請分別用 w-knowledge-capture、w-knowledge-summarize)。
+- 不適用:在筆記之間建立關聯(請用 w-knowledge-relate)。
+- 不適用:需要回到任意歷史版本之版本控管(核心最多回退至前一版,且不保證可行)。
+
+## API 一覽
+<!-- wpt:api:start files=WKnowledgeExtract.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| createKnowledgeExtract | [cfg], cfg.workDir, [cfg.name], [cfg.dirs], [cfg.timeZone], [cfg.clock], [cfg.lang], [cfg.data], [cfg.prompts], [cfg.domains], [cfg.conceptFold], [cfg.ai], [cfg.extract], [cfg.scheduleLimitMin], [cfg.deadlineMs], [cfg.lockStaleMs], [cfg.lock], [cfg.envFile], [cfg.aiWorkspace], [cfg.aiAdapter], [cfg.aiOptions], [cfg.stages], [cfg.stageOpts], [cfg.lmdb], [cfg.docs], [cfg.logFactory], [cfg.afterRun], [cfg.netGuard] | 總組裝:通用知識提煉(安裝即用,僅 workDir 必填;擴充入口見檔頭) |
+| extractSummaryOf | reports | 提煉之固定格式摘要(預設子階段全數成功時):格式為對外契約——外部巡檢之正則退路依「更新 N 則核心」解析逐輪統計,既有段落不動, |
+| createExtractObject | [opt], [opt.stages], [opt.extract], [opt.name], [opt.onError] | 提煉物件:extract(選題 → 並行逐核心之待審裁決、整併、3+3 提煉批次×追趕、各檢定標準之專步 → 軟性截止;時間預算接整輪)。 |
+| resolveExtractData | d | 提煉所讀之資料(cfg.data 之 vocab)之檢核與正規化(抓取套件之 resolveDataCfg;各工作同一份);cfg.data 之鍵集由呼叫端檢核(各總組裝之 cfg.data 可另有其鍵) |
+| resolveExtractDirs | workDir, dirsCfg, [extra] | 目錄之展開:workDir 展開基本目錄、他工作之目錄(extra)與提煉之目錄(EXTRACT_DIRS),cfg.dirs 逐鍵覆寫;coreState 於覆寫之後衍生(未給者＝core) |
+| createExtractRuntime | cfg, settings, [opt], [opt.vocab], [opt.prompts], [opt.domains], [opt.relateDomain] | 組裝提煉執行期件(檔頭):建構期即驗資料、解析詞彙、設定概念鍵之折疊、建 domain 並檢核啟用之檢定標準——設定錯誤要在啟動期爆 |
+| extractStatInit | [keys] | 統計之初值由契約生成(提煉段之 stat、各 pass 與專步之 stats 同讀;鍵之序即契約之序):未給鍵即全部非條件鍵;給了鍵即該子集。 |
+| extractSeatsProblem | d | 提煉席位之設定問題(3+3:三家獨立起草＋整合、審計、修訂、終審);合格回空字串。設定之解析(啟動期)與提煉段(執行期)共用此判準 |
+| extractResolvedProblem | settings | 提煉設定是否已解析(提煉段開工之守門;各段之值一律取解析後之設定,不另寫退路):settings.extract 須具 EXTRACT_SCHEMA 之全部鍵(組逐層;葉只驗在場—— |
+| extractCapacityOf | settings | 提煉之每輪容量(由已解析設定推導之唯一來源;容量自洽檢核與外部巡檢取用,不另推導)。提煉每篇筆記恰落一個概念之待提煉(只計主標籤; |
+| extractPanelsOf | settings | 提煉之判定小組(單一組:各覆核共用 extract.standards.ai;席位檢核工具與啟動期同家警告同讀,呼叫端不另寫小組之組成;摘要套件之 panelGroupOf): |
+| extractWarningsOf | settings, [opt], [opt.inflow] | 提煉之啟動期警告:容量自洽(只在組裝者給進料上界時判;只警告「進料 > 容量」;extract.perRun 0＝停用不判)、已開啟之判定小組兩席同家。 |
+| resolveExtractSettings | [cfg], [cfg.ai], [cfg.extract] | ai／extract 兩段逐組覆寫,每組依 schema 驗鍵集、型別與值域(檔頭);另推導容量(capacity)並產生啟動期警告(warnings;進料上界屬組裝者, |
+| extractSeatsOf | settings | 提煉之 AI 席位(設定路徑 → 席位;只列已設者——判定小組之空席 null 不列):啟動期席位檢核、主力供應商計算與席位檢核工具取用, |
+| extractSeatHintsOf | settings | 3+3 之席位語意提示(只提示、不擋:候選池有限時強制會讓鏈短到失去韌性,由人判斷;同家＝首選 use 相同): |
+| extractReserveMs | settings | 提煉之保留時間:提煉啟用(extract.perRun 非 0)時＝extract.minRemainingMs,否則 0(提煉停用時不白白預留)——多工作之組裝把它交給前段, |
+| extractPickOf | settings | 提煉之選題參數(由已解析設定映射之唯一一份;提煉段之選題與外部巡檢之待提煉估算同讀,不各寫一份):欄名即選題函數之讀法—— |
+| extractFeatureProblems | settings, domain, [o] | 檢定標準之功能與席位之問題(單一判定;抓取套件之 featureProblemsOf;提煉段之執行期與組裝者之啟動期同讀,字樣同一份):已開啟之功能 |
+| extractGuideDefaultOf |  | 提示詞領域句之預設值(中立句,不隨主題範圍變) |
+| resolveExtractVocab | [override] | 合併內建預設詞彙表與執行端覆寫(整鍵替換;guide 逐欄回退預設):借用之鍵各交擁有者之解析(只交該擁有者之鍵),自有之鍵於此驗 |
+| pickExtractVocab | [vocab] | 自任意詞彙表取本套件所讀之鍵(EXTRACT_VOCAB_KEYS;guide 只取 extract 段):他段與本套件共用一份詞彙表時,以此取子集交本套件 |
+| extractVocabWarningsOf | [vocab] | 詞彙之啟動期警告:安裝方換了內容類型清單(claimTypes)而未給證據封頂(evidenceCaps),使預設封頂表之鍵全數對不上 → 主張證據等級退回 |
+| rejectKindOf | group, code | 取某組之合法碼:不在該組清單(含非字串)者歸 unclassified(安全網) |
+| rejectTag | code | 日誌行之型別碼標記(〔碼〕;日誌行與 detail 皆經此組出,字樣只此一處) |
+| rejectStatKey | group, code | 計數用之扁平統計鍵(msg.stats 為純數字累加,巢狀 map 以 `<By 鍵>:<碼>` 之扁平鍵累加,段層彙總時轉回 { 碼: 計數 }) |
+| rejectStatSplit | key | 扁平統計鍵拆回 [By 鍵, 碼];非此形者回 null |
+| kindTally | group, items | 型別碼之計數(某組之拒收／擋下項各帶 kind;未登記者歸 unclassified):{ 碼: 計數 },各鍵之和等於項數 |
+| passKindStats | r | 一個 pass 之結果(runPass／runPending 之回傳)之型別計數:提煉段逐鍵 count 入本輪統計之扁平鍵(`<By 鍵>:<碼>`)與整合驗證拒收之總數—— |
+| callRoleOf | stage, [mode] | 一次呼叫之角色資訊(CALL_ROLES 依 mode 覆蓋):mode 為 'consolidate'／'essence' 時起草席為 consolidate／essence、'pending' 時終審席為 pending |
+| triedProviderOf | t | 失敗嘗試之條目 id(去調度層之金鑰序號後綴 `#n`:keyId＝`<條目 id>#<序號>`;成交之 providerId 無此後綴,兩者須同一寫法才能依條目 id 選件) |
+| producedOfCalls | o, o.calls, o.stamp, o.stage, o.pkg, [o.at], [o.mode], [o.promptFpOf] | 自一個 pass 之逐棒呼叫紀錄組出核心版本之產出鏈(經 makeProduced;無成交呼叫者為不呼叫 AI 之單一形) |
+| producedMetaOf | [producedOf] | 寫入 changelog 之附加欄位(applyDelta 之 ctx.meta 展開):呼叫端供應 producedOf 且其回傳非空者為 { produced },否則 {}—— |
+| standardsFixProducedOf | [o], [o.stamp], [o.at] | 不呼叫 AI 之確定性寫入之產出鏈(規格 §2.1 單一形;stage `standards-fix`;`seat`／`provider` 同時 null、無 `promptFp`):寫 changelog 一筆而無 AI 呼叫者 |
+| allItemsOf | s | 狀態之全部條目(主張、爭議、參數、待解問題;依此序) |
+| notesOfCodes | codeMap, v | 代號或 id 之清單 → 本批筆記 id(取 textListOf 之文字值、以 noteOfCode 對回、去不在本批者、去重保序):操作之出處欄之讀法(納入閘、出處支持覆核同讀) |
+| lengthCapOf | field, limits | 文字欄之長度硬上限(套用之拒收與檢定標準 ES1 之判準同一份):本質為 limits.essence;其餘為該欄上限之 2 倍(1～2 倍放行而計數); |
+| codeMapOf | batch | 本批代號對照:完整 id 與本批代號(大寫)皆對回筆記 id(套用、涵蓋與檢定標準之讀法同一份) |
+| noteOfCode | map, x | 以本批代號對照取筆記 id(代號不分大小寫——模型常寫 n3) |
+| parseSide | v | 「方」之索引:接受整數、數字字串與「side1／side 1」(提示詞以 `side k` 標示,模型可能照抄);其餘回 null |
+| opSidesOf | op | 操作所帶之爭議方(dispute_add 之 sides 與 dispute_update 之 sides_add,依序) |
+| opIdOf | op | 操作所指之條目 id(id、into、ref 依序取第一個非空之文字值;無則空字串):覆核之日誌、剔除與修訂之記錄同讀 |
+| emptyState | [meta] | 空狀態(新概念之首版起點) |
+| normalizeState | raw | 讀入之狀態形狀補齊(缺鍵補預設)與嚴格驗形(鍵在場而錯型別即拒);格式版本須為 STATE_VERSION,其他版本一律拒讀(本套件不升級、不降級、不轉換他種格式) |
+| findItem | s, id | 依 id 找項目(主張 C／爭議 D／參數 P／待解問題 Q) |
+| dissolveSidesOf | s, d | 拆解(dispute_dissolve)時爭議各方之去處——拆解與檢定標準 ES14 之單一判定:引主張且無方層出處之方 → none(不動); |
+| withdrawnOf | s | 已撤出處之筆記 id 集合(state.withdrawn 之鍵) |
+| liveSourcesOf | item, s, [W] | 條目之存活出處(出處欄位不動,扣除已撤者——出處只增之不變式維持,撤除與還原皆可逆) |
+| citedNotesOf | s | 核心之依據筆記——「核心已引」之唯一口徑:非終態之主張、參數、爭議、待解問題之出處聯集,扣已撤出處(依條目序去重) |
+| excludedSourcesOf | s, id | 主張之受排除出處(⑳;ES9 判受支持而兩席皆未列為支持者) |
+| supportingSourcesOf | item, s, [W] | 條目之支持出處:存活出處扣除受排除者(⑳;證據計算與渲染用——覆核之材料仍用 liveSourcesOf) |
+| setExcluded | state, entries, [o] | 設定出處排除集(⑳;記帳欄位,不升版):每條以新結果取代;ids 空 → 移除該條;只收非終態主張與其出處欄內之筆記 |
+| unsupportedOf | s | 失撐判定(衍生,不持久化——還原筆記即自動回復,同真值維護之 IN／OUT): |
+| holdItems | state, entries, [o] | 隔離主張(⑲;記帳欄位,不升版):出處支持未能判定者移出有效集合,待使用者判讀或內容變更後重判 |
+| releaseHeld | state, ids | 解除隔離(⑲;記帳欄位,不升版):使用者豁免／要求重判、或重判受支持 |
+| reviveItems | state, ids, [o] | 還原可還原之撤回(⑱;程式寫入):只收 status retracted 且理由在 REVIVABLE_RETRACT 之主張 → active(deriveStatus 重算 contested)、 |
+| essenceLostOf | s, [u] | 本質是否待重寫之衍生原因(不寫 essence.stale):本質所引主張失撐 → 回傳其 id;另有持久之 stale(取代／撤回所致)由呼叫端另讀 |
+| essenceNeedOf | s | 本質之需求(檢定標準 ES6 v2;提煉段之本質專步與符合度掃描同一判定):有效主張 > 0 而無本質 → 'missing'; |
+| withdrawSources | state, o | 撤出處／恢復(純函數,無 AI;刪除筆記之墓碑驅動):只有「非終態條目之出處」受影響時才升知識版本並寫沿革, |
+| deriveStatus | s | 重算衍生狀態:主張被「未解決且未撤回之爭議」某方引用即 contested,否則 active(終態不動);essence 之出處＝所引主張出處之聯集 |
+| checkInvariants | before, after, [opt], [opt.touched] | 核心狀態之不變式檢查(寫入前後比對):id 不重複、既有項不遺失、出處只增、沿革不被改寫、終態項不被改動、爭議之方與其出處／所引主張不減、 |
+| opLengthProblem | op, [limits] | 單一操作之長度問題(與 applyDelta 同一判準、同一欄位表:overLength／essenceOver 為單一來源)——供工作流於套用前預判: |
+| applyDelta | state, delta, [ctx], [ctx.batch], [ctx.mode], [ctx.onlyOps], [ctx.claimKinds], [ctx.limits], [ctx.withhold], [ctx.keyOf], [ctx.self], [ctx.at], [ctx.meta], [ctx.recheckIds], [ctx.program] | 套用差量:逐操作原子(不合規者拒收並記原因,其餘照套);新項 id 由程式配發(單調、永不重用);出處只增; |
+| queuePendingReview | state, withheld, [opt], [opt.at], [opt.reason], [opt.prev] | 暫緩之操作存入待審(終審漏裁決之終態操作;終審失敗時之破壞性操作——終態操作、大幅改寫之 revise、改為 resolved 之 dispute_update, |
+| coverageOf | o, o.batch, [o.applied], [o.skipped], [o.dropped], [o.queued], [o.removed], [o.recheckIds] | 本批筆記之涵蓋計算:被已套用操作引用(used)、模型列入 skipped(理由須在 SKIP_REASONS,可附說明——見 skipReasonOf;回傳之 reason 為正規化後者)、被終審剔除之操作所引用(dropped)皆算涵蓋; |
+| commitBatch | state, cov, [opt], [opt.exhausted] | 本批落帳:已涵蓋與「未涵蓋達上限」者計入 consumed,略過／剔除／逾限之理由記入 skipped(不改版號) |
+| renderRules | rules | 規則表 → 提示詞文字(機制:依優先序編號;起草、整合、審計、修訂、終審、整併共用同一份——同一類規則只定義一次、注入各步) |
+| stateDigest | state, [opt], [opt.full], [opt.only], [opt.indexLen], [opt.allDoubts], [opt.marks] | 狀態之提示詞摘要(機制預設;domain 可自組):本質、主張(非終態)、爭議(未撤回)、參數、待解問題、相關概念;終態項只列 id 與一句 |
+| hasCoreArchive | dirs, coreId, tag | 該核心是否有某標記之狀態檔封存(封存目錄下 `<核心 id>.state.json.<標記>-…`,或只封存了上一版時之 `<核心 id>.state.prev.json.<標記>-…`—— |
+| coreStateDirOf | dirs | 核心狀態檔之目錄:dirs.coreState(非空字串者);未給者＝dirs.core(狀態檔與核心 md 同處) |
+| coreAuxDirs | dirs | 核心之附屬目錄(dirs.state/core 下,不在知識目錄內):上一版 .prev、隔離／封存檔、手改副本、待投影標記 |
+| coreStoreOf | dirs | 核心狀態檔之存取器(單一工廠):狀態目錄取 coreStateDirOf、上一版與封存取 coreAuxDirs——提煉段、維運(重練、重審預覽)與存量處置同一組目錄, |
+| nextRevOf | expectRev, state | 寫出之 rev(save 之序號規則一份;先記後寫之登錄據以預記「本次落盤後之 rev」):max(CAS 期待值, 狀態之 rev)＋1——自 .prev 還原者(磁碟已無檔,期待 null) |
+| mdHashOf | text | md 文字之雜湊(換行統一、去尾空白後計;編輯器改換行格式不算手改) |
+| createCoreStore | opt, opt.dir, [opt.prevDir], [opt.archiveDir] | 建立核心狀態檔之存取器 |
+| programWriteProblems | before, after, [touched] | 程式寫入之不變式(ES1):核心狀態之每一次寫入,寫入前以 checkInvariants(寫入前之狀態, 欲寫狀態) 驗過—— |
+| newCoreIdOf | t, cores, dirs | 新核心之 id:種子為「core\|名」(類別層「core\|category\|名」);撞到任何既有記錄或檔案(任何 scope／status)—— |
+| highWater | state, rec | 狀態自較舊來源接續時(.prev 還原、git 回滾)取投影之高水位:rev 與各前綴之下一個 id—— |
+| recordOf | s, o | 狀態 → cores 記錄(投影)。高水位一份:rev 與各前綴之 id 計數對既有記錄取 max——狀態自較舊來源接續(.prev 還原、git 回滾)而未經載入之補正者 |
+| knownHashesOf | state, rendered | 手改偵測之已知雜湊集(一份;三寫入器同用):狀態所記之最近渲染 ＋ 本次渲染——狀態先寫、md 後寫,md 寫前中斷時磁碟仍是上一次渲染; |
+| nextRenderHashes | state, hash | 狀態所記之最近渲染雜湊之滾動(最近兩次:上一次＋本次) |
+| renderOf | s, domain, env, id | 渲染 md(domain 版型＋機制之 frontmatter;時刻取自狀態,同一狀態逐字相同)。各落盤路徑(提煉、維護、補做投影、管線外之寫入器)一律經此, |
+| writeProjections | o | 以狀態重建投影(無 AI):dirty 標記 → 渲染雜湊回寫(本次渲染不在狀態所記者——版型改了、還原後首次重建——寫回狀態,CAS 以現 rev;否則下次一般落盤 |
+| repairCore | env, domain, o | 修復一份可讀而不可寫之核心(recovered:狀態檔毀損或遺失而由上一版讀出):隔離壞檔(保留 .prev;遺失者無對象)→ 磁碟 md 現值之雜湊記入已知雜湊 |
+| twinRedirectBodyOf | o | 分身轉址頁之本文(內建版型):同 (scope, 鍵) 之分身併入主核心後,其 md 改寫為指向主核心之短頁 |
+| settleTwins | rec, env, domain | 主核心落盤後處理同 (scope, 鍵) 之分身:標 merged＋mergedInto → 原 md 封存並改寫轉址頁(已是轉址頁者不再包)→ 狀態檔封存; |
+| persistMechanical | env, domain, o | 無 AI 之落盤(維護:首見基準、撤出處／恢復、投影更新):證據現值 → 渲染 → 新渲染雜湊寫回狀態 |
+| coreWriterOf | deps | 核心之程式寫入器(管線外之確定性處置用,如核心之存量處置 ES3／ES5):與維護落盤同一路徑(persistMechanical——證據重算、 |
+| evidenceSnapshot | s | 證據欄位之快照(投影更新之比對用:等級與 trace 皆算) |
+| makeEvidence | [opt], [opt.levels], [opt.caps], [opt.basisCaps], [opt.selfLimit] | 建立證據判定器 |
+| extractHoldDeadlineOf | nowIso | 待判之期限時刻(登錄時刻＋EXTRACT_HOLD_DEADLINE_DAYS 天;抓取套件之 holdDeadlineOf) |
+| itemOidOf | coreId, id | 以核心 id 為前綴之 oid(筆記層、爭議、主張之待判與檢核紀錄:`<核心 id>:<條目或筆記 id>`;組與拆只此一處——parseItemOid 為其逆) |
+| parseItemOid | oid | 拆 itemOidOf 之 oid:第一個「:」之前為核心 id、其後至下一個「:」為條目或筆記 id(無「:」者 id 為 undefined;非字串先轉字串,null／undefined 視為空字串) |
+| coreHoldsToCloseOf | holds, coreId | 某核心之待判中須隨「打掉重練」或「回退」結案者(未結 open 與已豁免 waived;以核心 id 為 oid 前綴之筆記層、爭議、主張待判,與以核心 id 為 oid 之核心待判; |
+| coreLedgerKeyOf | c | 核心之失敗帳鍵(鍵式只此一處:`<scope>\|<正規化概念>`;scope 缺省為 concept;選題、提煉段、專步排程、重練意圖之消化同讀) |
+| createExtractLedger | file, [o] | 失敗帳(行程內單一共享物件;每次 save 原子寫整份) |
+| extractStuckOf | data, [opt], [opt.min] | 失敗帳中連續失敗達門檻者(外部巡檢之列示;檔頭【帳之格式只此一處】):核心鍵之 tries 或任一 &lt;專步>Tries 達門檻者;專步鍵之 &lt;專步>Tries |
+| extractLedgerCorruptTextOf | info, [hint] | 帳檔損壞之告警文(唯一一份;外部巡檢之必看字樣「提煉帳檔損壞」):已隔離者附隔離檔名;唯讀讀法者註明未隔離;隔離失敗者明寫原因與壞檔仍在原位 |
+| readLedgerJson | file, [o] | 讀 JSON 帳(關聯套件之 loadLedgerJson:缺檔 null、壞檔或錯形狀隔離並回報;quarantine:false 為唯讀讀法)——告警字樣由本檔組,交 o.log.warn; |
+| saveLedgerJson | file, data, [o] | 寫 JSON 帳(原子;data 為 null 即刪檔) |
+| bodyHashOf | md | 正文雜湊(與章節設定無關):原文標題＋內容章(不含投影章、來源章——摘要套件之 noteMaterialText)之空白正規化後雜湊。 |
+| createContentCache | file, domain | 內容鍵快取:{ v:內容鍵版本, f:格式, notes:{ 筆記 id: [mtimeMs, size, 內容鍵雜湊\|null, 正文雜湊\|null] } };mtime 與大小皆同即沿用,否則讀 md 重算 |
+| noteNoTopOf | note, md, rule | 筆記是否自承無最高證據等級之要件(推定之判準;檔頭【推定之判定與其快取】):摘要套件之 noTopEvidenceOf,材料同摘要之讀法——caveats 取 md 之 |
+| createNoTopCache | file, rule | 推定判定之逐篇快取:{ f:格式, r:規則之指紋, notes:{ 筆記 id: [mtimeMs, size, 判定(0\|1), 記錄之 caveats 指紋] } }——md 之 mtime 與大小皆同即沿用 |
+| saveNoTopCache | env, log | 存推定判定之快取(派生檔:寫不進只 WARN——下次以 md 重判,不影響本輪之渲染) |
+| requestRebaseline | dirs, at, ids, [opt] | 指示下一輪以現值重設內容基準(逐 id 名單;實際重設由提煉段之維護執行後刪除已處置之 id)——只對名單內之筆記生效。已有名單者合併(同 id 以本次之指示者與時刻為準) |
+| cancelRebaseline | dirs, ids | 取消指示(存量處置套用後對未變之筆記、回退之筆記;指示者不限):自名單移除,名單空即刪檔 |
+| rebaselineDone | dirs, ids | 已處置(提煉段之維護對名單內之筆記以現值重設基準畢):只刪已處置之 id——所屬核心維護失敗者由呼叫端不列入,保留至下輪 |
+| rebaselineIdsOf | dirs, [opt] | 讀重設基準之名單(提煉段之維護、存量處置之連鎖斷言同讀);名單檔不存在回空,壞檔回空並經 opt.onError 回報(不靜默——壞檔若不處置即永不生效); |
+| readRegenIntents | dirs, [o] | 讀重練意圖(壞檔隔離並告警;stamp 為隔離檔名之時戳) |
+| writeRegenIntents | dirs, data | 寫重練意圖(原子;無意圖即刪檔) |
+| isExtracted | note | 筆記是否已納入提煉(曾被任一核心消化;抓取套件之 noteConsumedOf——記錄之 extractedAt 非空) |
+| noteTitleFnOf | [notesById] | 筆記標題之讀取函數(覆核與重審之提示詞以標題標示筆記;單一規則):以筆記 id 取記錄之標題,無標題或不在記錄者回 id |
+| markExtracted | notes, notesById, ids, at | 標記筆記已納入提煉(寫筆記記錄之 extractedAt——欄名取抓取套件之 NOTE_FIELDS,與 isExtracted 之讀同一欄;提煉段與投影寫入器之落盤同讀): |
+| consumedNeedsRebaseline | consumed, change | 重設內容基準之判準,以「已納入提煉」之事實判(只持有該事實、不持有筆記記錄之呼叫端用之——如存量處置之宿主持有摘要套件回報之 consumed): |
+| needsRebaseline | note, change | 筆記之變更是否須重設提煉之內容基準:已納入提煉,且內容或標題有變(變更之旗標由摘要套件之還原閘與存量處置給出)—— |
+| extractMaterialOf | note, [md] | 檢定標準 ES2／ES16 之出處材料:內容章＋原文標題＋發布時間(不含投影章——投影章由邊庫產生,不是該筆記之內容) |
+| yearOf | v, [last] | 由字串取年份(19xx／20xx 之第一個;取不到回 null) |
+| selectNotes | candidates, [opt], [opt.limit], [opt.sourceCap], [opt.publishedOf], [opt.sourceOf], [opt.conflicts], [opt.levels], [opt.newestShare], [opt.triesOf] | 選篇 |
+| liveCoresOf | cores | 現存之核心記錄(非分身;含類別核心——索引、清單與外部巡檢之語意) |
+| isPrimaryCore | c, cores | 是否為其 (scope, 正規化鍵) 之主核心(coreForKey 所選者;分身與非主者為 false;不限 scope) |
+| isMainCore | c, cores | 是否為概念層之主核心(scope 'concept'〔缺省即 concept〕且為其鍵之主核心——掃描、重審預覽、同義核對與概念層專步之對象) |
+| coreForKey | cores, scope, key | 核心身分綁定:在 (scope, 正規化鍵) 相同之核心中選唯一主核心——排除已併入他核心者(status 'merged'); |
+| twinsOf | cores, primary | 同 (scope, 鍵) 之其他核心(分身:非主核心且未標 merged) |
+| isReady | note, nowMs, [graceDays] | 筆記是否已可提煉:已關聯(關聯套件之 isRelated——「已關聯」之判定之單一來源),或建立逾寬限天數(關聯積壓時不永久卡住) |
+| groupByConcept | notes | 依概念分群:每篇筆記之第一個有效標籤為主標籤、其餘為次標籤(同一篇折疊成同一鍵之多個標籤只入群一次; |
+| pickConcepts | notes, cores, [opt], [opt.minNotes], [opt.minPending], [opt.maxWaitDays], [opt.notesPerTarget], [opt.catchup], [opt.graceDays], [opt.attempts], [opt.now] | 概念層選題:新核心之主標籤可提煉筆記 ≥ minNotes;既有核心之 pending ≥ 每批,或(pending ≥ minPending 且等待 ≥ maxWaitDays); |
+| orphanNotes | notes, cores, [opt], [opt.minNotes], [opt.maxWaitDays], [opt.graceDays], [opt.now] | 孤兒筆記(類別後備之唯一候選):主概念(第一個有效標籤)無概念核心、該主概念之主標籤可提煉篇數未達新核心門檻、 |
+| pickCategories | notes, cores, [opt], [opt.minNotes], [opt.minGain], [opt.notesPerTarget], [opt.maxWaitDays], [opt.graceDays], [opt.attempts], [opt.now], [opt.fallbackCategory] | 後備：類別層選題（預設停用，由呼叫端以孤兒筆記呼叫；見 orphanNotes）。類別層較粗，寧可少做也不要產出泛論；類別層之筆記一律視為主標籤。 |
+| defaultRules | vocab, limits | 預設規則表(資料):{ id, text, priority }——數字小者優先;起草、整合、審計、修訂、終審、整併共用同一份 |
+| extractDomainShapeProblems | domain | 提煉 domain 之形狀問題(注入整組 domain 之檢核;成員表 EXTRACT_DOMAIN_MEMBERS):恆必填之成員缺之、函數成員非函數(選填者給了亦然)、 |
+| createExtractDomain | [opt], [opt.vocab], [opt.limits], [opt.prompts], [opt.locale] | 建立提煉之內建領域預設 |
+| buildIntegratePrompt | ctx | 整合提示詞:三份候選差量 → 一份差量(每條附 via) |
+| buildAuditPrompt | ctx | 審計提示詞:整合後之差量 → 問題清單(只指出、不改稿) |
+| buildRevisePrompt | ctx | 修訂提示詞:差量＋審計意見 → 補丁 {edits, adds, removes} |
+| buildAcceptAppendix | ctx | 終審附錄(審計與修訂摘要,≤2,000 字):附於 domain.buildReviewPrompt 之後;附錄意見須自行對照筆記核實,不屬實者 keep |
+| foldScript | s | 字形折疊:NFKC 後簡轉繁(比對用,不改寫內容) |
+| normText | s | 比對用正規化:字形折疊、小寫、去空白與標點符號 |
+| bagOf | s | 雙字組袋(快取):單字元字串以該字為一袋 |
+| containment | a, b | 有向包含率:a 之雙字組有多少比例出現在 b(a 為空回 0) |
+| bestContainment | a, list | a 在清單中之最佳包含率 |
+| mutualContainment | a, b | 雙向包含率(兩方向之較小者):判「實質相同」用,避免短句被長句包含即誤判重複 |
+| sameNegation | a, b | 兩句之否定詞集合是否一致(字形折疊後比對) |
+| sameSubstance | a, b, [thr] | 「實質相同」判定(重複轉 confirm 之自動條件):雙向包含率 ≥ thr、數字集合相同、否定詞集合一致——三者皆成立才算 |
+| previewRecheck | deps | 列出各主核心之重審項(唯讀;不寫快取、不改狀態) |
+| listCores | stores | 列出現有核心(排除已併入他核心之分身;依版本、筆記數降冪) |
+| regenCore | stores, conceptArg, opt, opt.dirs, [opt.lockFile], [opt.staleMs], [opt.stamp], [opt.by], [opt.clock], [opt.dryRun] | 打掉指定概念的核心:意圖先記 → 封存狀態檔(連 .prev)與 md(改名至核心之封存目錄,不刪)→ 刪核心記錄 → 結案該核心之待判 → 標 done; |
+| rollbackCore | stores, conceptArg, opt, opt.dirs, opt.domain, [opt.toVersion], [opt.lockFile], [opt.staleMs], [opt.stamp], [opt.by], [opt.clock], [opt.dryRun] | 令指定概念之核心回退至指定版本(至少回前一版;來源唯一為 .prev,見檔頭):被回退之版本封存(狀態檔複本)、回退後之狀態記一筆 changelog(mode 'rollback', |
+| coreVersionsByProvenance | stores, opt, opt.dirs, [opt.stamp], [opt.stage], [opt.provider], [opt.seat], [opt.since], [opt.until] | 依產出鏈取核心版本(純讀):逐核心讀狀態檔之 changelog,取 produced 合於條件者 |
+| reviveClaims | deps, opt, opt.core, opt.ids, opt.by, opt.ruling, [opt.lockFile], [opt.staleMs], [opt.stamp] | 還原可還原之撤回(使用者裁示):閘 → 裁示紀錄 → 落盤(程式寫入器)→ 結案相關待判;沿革 |
+| replyObjectOf | text, keys, [accept] | 自文字中取出「含任一指定鍵」之 JSON 物件:由後往前取第一個 accept(obj) === true 者;未給 accept 或皆不過時取最後一個含鍵者 |
+| checkDraft | j | 起草棒(與整合棒)之形狀檢查(嚴格布林;交 w-dispatch-ai 之 check,並為解析器之合格判定):須有 ops 陣列 |
+| checkAudit | j | 審計棒之形狀檢查(嚴格布林;交 w-dispatch-ai 之 check,並為解析器之合格判定):須有 issues 陣列 |
+| checkPatch | j | 修訂棒之形狀檢查(嚴格布林;交 w-dispatch-ai 之 check,並為解析器之合格判定):edits、adds、removes 至少一個為陣列,且給了者皆為陣列 |
+| checkVerdicts | j | 終審棒之形狀檢查(嚴格布林;交 w-dispatch-ai 之 check,並為解析器之合格判定):須有 verdicts 陣列 |
+| parseDraft | s | 起草棒之解析器(交 w-dispatch-ai 之 parse;回 null 即該家失敗、換遞補):取最後一個過 checkDraft 者 |
+| parseAudit | s | 審計棒之解析器(交 w-dispatch-ai 之 parse;回 null 即該家失敗、換遞補):取最後一個過 checkAudit 者 |
+| parsePatch | s | 修訂棒之解析器(交 w-dispatch-ai 之 parse;回 null 即該家失敗、換遞補):取最後一個過 checkPatch 者 |
+| parseVerdicts | s | 終審棒之解析器(交 w-dispatch-ai 之 parse;回 null 即該家失敗、換遞補):取最後一個過 checkVerdicts 者 |
+| normalizeDelta | j | 差量之形狀正規化(不改語意):誤放在 ops 裡之「略過」移到 skipped(模型會輸出 {"op":"skipped",…},不移則以「未知操作」被拒); |
+| textFieldsOf | op | 操作之全部文字欄(數字紮根、正體、提及筆記、外洩之受檢對象):頂層、revise 之 fields、爭議方(sides／sides_add)、拆分各部(parts)、 |
+| bracketRefs | op, state | 補上既有條目編號之〔〕(不修改輸入) |
+| opClass | op, state | 操作類別:'constructive'｜'destructive' |
+| rewriteTextFields | op, fn | 以 fn 改寫操作之全部文字欄(與 textFieldsOf 同一欄位集;不修改輸入) |
+| guardOps | ops, ctx | 對一份差量逐條守門(不修改輸入;回傳處理後之操作與紀錄) |
+| normalizeConflictDecl | list | 宣告之正規化:{ edge(R 編號), disposition(在清單內), reason };不合者丟棄 |
+| conflictDisposedOf | s, ends, [o] | 一條衝突邊於落地狀態之去向(結構判定) |
+| es5RowsOf | s, ctx | 檢定標準 ES5 之逐邊判定(符合度掃描與存量處置同一份):已見之衝突(seenConflicts)中兩端皆為已消化存活筆記者,判其去向—— |
+| es5ReopenOf | s, ctx | 檢定標準 ES5 之回頭檢查(維護段;無 AI):已見之衝突中,兩端皆為已消化存活筆記、無處置結構(conflictDisposedOf,不限版)且未交 RS4 核對者—— |
+| leakProblem | text | 文字之流程外洩(ES1;新進之納入閘與存量掃描同一判定):第一個出現之 LEAK_PHRASES |
+| scriptBadOf | script, text | 文字之字形問題數(ES3;新進守門、存量掃描與存量處置同一判式):去掉非本篇文字之片段(`[[連結]]` 與網址;抓取套件之 withoutForeignSpans)後, |
+| weakEvidenceProblem | p, [ctx] | 弱證據參數須註明限制(ES13;新進之納入閘〔試套之結果〕與存量掃描同一判準):證據等級為最低級、未評估或不在清單者,conditions 須含限制語 |
+| itemsInScopeOf | state | 正體之受檢範圍(ES3;存量掃描與存量處置同一份):主張、參數、待解問題之非終態且非已結案者;爭議除撤回外皆檢(已解決之爭議仍檢)——依集合序 |
+| annotationProblems | c | 主張之標注問題(ES4):有效主張之銳評必填;principle／rule 之利與弊各須有內容(出處沒有時寫「出處未載」);temporal 須有期間; |
+| principleDocsProblem | sourceIds, [docIdOf] | principle 跨篇之問題(ES12):存活出處之相異文件 ≥2(同一文件之多筆記只算一份) |
+| noteMentionsOf | text, [codes] | 文字中提及筆記之處(ES17):筆記連結 [[…]] 與批內代號(codes 給定時只認本批代號——如型號「N95」不是代號) |
+| groundingOf | text, materials | 數字紮根之判定(ES2、ES16):文字之數字事實須見於材料;材料有不可得者(null)而有未紮根之數字 → 未能判定 |
+| itemTexts | key, x | 條目之全部文字(檢定用;代號〔C12〕等由數字共用件自行去除) |
+| checkCore | state, [ctx] | 檢定一個核心(ES1～ES17;逐條目一筆結果,field＝條目 id) |
+| relationTypeNowOf | relDomain | 關聯型別之現名化(單一規則;提煉段讀邊與 ES5 之判定材料同讀):型別解析(關聯 domain 之 resolveType)得到者為現名,解析不到者以原值; |
+| es5CtxOf | edges, holds, relDomain | 檢定標準 ES5 之判定材料(checkCore 之 conflictEndsOf／rs4HeldOf;符合度掃描與存量處置同一份):衝突邊之兩端、已交衝突核對(RS4)者 |
+| disputeHashOf | d, [keyOf] | 爭議之內容雜湊(問題、各方立場／條件／basis／所引主張／出處,與各方出處之內容鍵——判定所讀之素材,出處內容變即重判〔終審 §3 D5g〕;覆核紀錄之對象版本) |
+| doubtCheckedOf | state, d, [keyOf] | 現存疑是否已覆核(狀態之 doubtChecks 記錄與現存疑同版、同次、同素材,且為本標準之現行版本——標準改版即重檢)。 |
+| disputeDueOf | state, [o] | 到期之存疑爭議 |
+| disputeHoldSetsOf | rows, [retryRequested] | 待判登錄(本標準)→ 逐核心之「不再自動排入」之材料:待判中(未結、非要求重試)之爭議 id、已豁免之爭議與其豁免時刻(專步與掃描同一讀法) |
+| disputeHeldIdsOf | state, [o] | 不再自動排入之爭議 id:待判中者;使用者豁免(保留爭議與存疑)且其後無新的終審存疑者(存疑時刻不晚於豁免——以當下狀態判) |
+| disputeProgressOf | state, [o] | 一核心之本標準進度(掃描之 ES14 列由狀態推得——覆核紀錄只在狀態之 doubtChecks,不另寫檢核紀錄〔終審 §3 D5g〕): |
+| disputeItemsOf | state, ids | 受檢項(每則爭議一項):文字與所引出處筆記 |
+| checkDisputeVerdictOf | raw, [nSides] | 單票驗證 |
+| seatDisputeVotesOf | json, sidesOf | 一席之回覆({ checks:[{ index, verdict, reason, kinds?, annotations? }] })→ 逐項票(讀法見 panelVotes 之 votesByIndexOf);同編號矛盾者作廢為缺票 |
+| checkDisputeChecks | j | 覆核席之形狀檢查(爭議覆核):須有 checks 陣列 |
+| parseDisputeChecks | s | 覆核席之解析(爭議覆核;取最後一個過 checkDisputeChecks 者) |
+| dissolveOpOf | item, vote, [kinds] | 以一票組拆解操作(dispute_dissolve;與起草者提出者同形,交同一納入閘)。拆解時轉為主張之方(toClaim),其種類須在清單內、標注須為物件—— |
+| runDisputeCheck | o | 判定小組之執行(依出處字數分頁;每頁交 runPanelPage——第一、二席並行(第二席項序打亂)→ 未成立且可成立者叫第三席;見檔頭【判定小組】) |
+| createOpStandards | ctx | 建立一個 pass 之操作檢定器 |
+| opStandardsCtxOf | o | 檢定器之 ctx(createOpStandards 之九鍵;各 pass 同一組法):docIdOf 由筆記記錄取 docId(無者以筆記 id 當文件),證據規則與弱證據句取 domain |
+| applyCtxOf | domain, [o] | applyDelta 之 ctx(各 pass 同一組法):主張種類與長度上限取 domain,其餘由呼叫端給;batch 收斂為 [{ code, id }] |
+| gateOps | ops, o | 操作守門 → 納入閘(檔頭【閘之組合只此一份】):失敗之轉接一種——每條被拒之操作附理由陣列(「守門：…」或「&lt;標準>：&lt;細節>」) |
+| orphanCandidatesOf | s, [has] | 本核心之候選筆記:已消化、未撤、記錄仍在者(依消化序) |
+| orphanHashOf | claim, cands, [keyOf] | 主張之受檢雜湊(ES8):斷言＋證據性質＋候選筆記 id(排序)＋各候選之內容鍵(判定所讀之素材;候選內容變即重判——終審 §3 D5g) |
+| orphanNeedsOf | s, o | 本核心須(重)檢之失撐主張 |
+| checkOrphanVerdictOf | raw, labels | 單票驗證 |
+| sameOrphan | a, b | 同一頁兩票相同:同為 none,或同為 supported 且所列筆記有交集 |
+| seatOrphanVotesOf | json, indices, labels | 一席之回覆 → 逐項票(讀法見 panelVotes 之 votesByIndexOf);同編號矛盾者作廢為缺票 |
+| checkOrphanChecks | j | 覆核席之形狀檢查(失撐找支持):須有 checks 陣列 |
+| parseOrphanChecks | s | 覆核席之解析(失撐找支持;取最後一個過 checkOrphanChecks 者) |
+| packOrphanPages | notes, sizeOf, cap | 候選筆記分頁:依序放入,頁內字數逾上限即開新頁;單篇超過上限者獨佔一頁(不截斷) |
+| agreedLabelsOf | d | 成立之 supported:成對兩票所列筆記之交集(標號) |
+| runOrphanCheck | o | 失撐主張之找支持(判定小組;逐頁交 runPanelPage,跨頁合成;見檔頭【判定小組】) |
+| panelWhyLabelOf | [why] | 未成立原因之字樣(無對應者回原值;未給視為缺票) |
+| voteTextOf | d, [o] | 判定小組各席之票之文字(檔頭⑦;日誌、待判之理由與覆核紀錄之細節同一格式):`<席>:<供應者>:<裁決>（<理由>）`,各席以「；」相接; |
+| verdictFieldsOf | raw | 一票之欄位(檔頭①):裁決值去頭尾空白並轉小寫、理由之連續空白收成一格 |
+| votesByIndexOf | json, o | 一席之回覆({ checks:[{ index, … }] })→ 逐項票(檔頭②):以編號對應、只收本席所見之項、同編號矛盾者作廢為缺票 |
+| panelRetryOf | [d] | 判定小組之結果是否為「未收到可用之兩票」(檔頭③;缺票或同一供應者——重試之對象;無結果亦然) |
+| panelCallOf | o, [track] | 判定小組執行器之呼叫(檔頭④):呼叫端之 o.call(段名, 席位, 提示詞)=>{ ok, json, providerId, stopped, unset?, oversize? } 轉成單頁執行器之 |
+| runPanelPages | o | 逐頁之驅動(檔頭⑤):放不下之頁對半分、單項仍放不下即「材料過大」、中止即已判之頁照回 |
+| supportClassOf | v | 票之類別(判定小組之「相同」、評分與逐案測試之比對同讀):受支持(supported)與否——納入與否是二元問題;contradicted／insufficient／overclaim |
+| claimAssertion | c | 主張之受檢文字(文字＋條件＋期間——條件與期間是斷言之範圍,須一併受出處支持) |
+| supportItemsOf | ops, ctx | 受檢之斷言 |
+| checkSupportVerdictOf | raw, [labels] | 單票驗證 |
+| seatSupportVotesOf | json, [indices], [labelsOf] | 一席之回覆({ checks:[{ index, verdict, by?, reason }] })→ 逐項票(讀法見 panelVotes 之 votesByIndexOf);同編號矛盾者作廢為缺票 |
+| checkSupportChecks | j | 覆核席之形狀檢查(出處支持覆核;交 w-dispatch-ai 之 check):須有 checks 陣列 |
+| parseSupportChecks | s | 覆核席之解析(出處支持覆核;交 w-dispatch-ai 之 parse;取最後一個過 checkSupportChecks 者) |
+| supportCheckCallOf | call | 覆核席之呼叫(綁 parseSupportChecks／checkSupportChecks;新進之閘與存量覆核同一份):(棒, 席, 提示詞) → 呼叫包裝之結果 |
+| packSupportPages | items, sizeOf, cap | 分頁:項依序放入,頁內出處材料(去重)之字數逾上限即開新頁;單項超過上限者獨佔一頁 |
+| runSupportCheck | o | 出處支持之覆核(判定小組;每頁交 runPanelPage,見檔頭【判定小組】) |
+| supportByEffects | items, decisions, ctx | 受支持之判定對操作與出處排除集之效果(⑳;不支持之出處衍生排除集):成立受支持而兩席皆未列為支持之出處—— |
+| revisableOf | d | 判定小組之結果是否可修訂:成立不受支持,成立之各票(明確且不受支持者)原因含 overclaim、無 contradicted |
+| notSupportedReasonsOf | d | 成立之不受支持各票之說明(修訂提示詞用:「出處只支持什麼」) |
+| fieldsOf | it, [base] | 受檢項之現行文字欄(修訂之起點) |
+| applySupportFixes | op, fixes | 修訂之結果套回操作(回新操作,不改輸入):add 改 text／conditions／period;revise 改 fields 之同名欄(條目原有之欄位由 fields 覆寫); |
+| checkSupportRevise | j | 修訂席之形狀檢查(交 w-dispatch-ai 之 check):須有 fixes 陣列 |
+| parseSupportRevise | s | 修訂席之解析(交 w-dispatch-ai 之 parse;取最後一個過 checkSupportRevise 者) |
+| supportFixesOf | json, indices | 一席之修訂回覆 → 逐項修訂(text 非空者;drop 或缺者不列——呼叫端照原處置) |
+| runSupportRevise | o | 依出處收斂措辭之修訂呼叫 |
+| stockHashOf | claim, live, keyOf | 主張之受檢雜湊(ES9 存量) |
+| stockNeedsOf | s, o | 本核心須(重)檢之主張 |
+| pickStock | rows, perRun | 跨核心之選取:從未檢者先、其次重檢(隔離者之重判與一般重檢同級);同級依核心 id、主張序;截至 perRun |
+| editDistance | a, b | 兩字串之編輯距離(Levenshtein;以字元計,中文一字一字元) |
+| pairKeyOf | a, b | 一對概念之鍵(無序;字典序前者在前,以「 ⇄ 」相接——待判與檢核之 oid,列表可讀) |
+| pairOfKey | key | 配對鍵 → 兩概念名(pairKeyOf 之逆;鍵不含分隔者回 ['', '']) |
+| synonymHashOf | key, [a], [b] | 檢核雜湊(兩概念名＋判定所讀之素材:兩側之本質與主張文字——名稱或素材變即重判;終審 §3 D5g) |
+| nameCandidatesOf | names | 名稱相近之候選對(程式;見檔頭) |
+| proposedCandidatesOf | json, names | AI 提議之候選對(驗證:兩名皆在名單、不同名);格式 { pairs:[{ a, b, reason }] } |
+| synonymCandidatesOf | o | 同義核對之候選對與其素材(專步與掃描同一函數;終審 §3 D5g):主核心(概念層與類別層)之名;候選＝名稱相近(程式)∪ 已存之提議 |
+| synonymDueOf | sc, o | 候選對中之須檢者(專步與掃描同一判定):排除待判中(使用者;pipeline 者到期即排)、已有同素材之檢核紀錄者、使用者已豁免且素材未變者 |
+| checkSynonymVerdictOf | raw | 單票驗證 |
+| seatSynonymVotesOf | json, indices | 一席之回覆({ checks:[{ index, verdict, reason }] })→ 逐項票(讀法見 panelVotes 之 votesByIndexOf);同編號矛盾者作廢為缺票 |
+| checkSynonymChecks | j | 覆核席之形狀檢查(同義核對):須有 checks 陣列 |
+| parseSynonymChecks | s | 覆核席之解析(同義核對;取最後一個過 checkSynonymChecks 者) |
+| checkSynonymProposals | j | 提議席之形狀檢查(同義提議):須有 pairs 陣列 |
+| parseSynonymProposals | s | 提議席之解析(同義提議;取最後一個過 checkSynonymProposals 者) |
+| runSynonymCheck | o | 判定小組之執行(一頁,交 runPanelPage:第一、二席並行(第二席項序打亂)→ 未成立而可成立者叫第三席;見檔頭【判定小組】) |
+| auditExtractStandards | deps, [opt], [opt.only], [opt.material], [opt.materialOf], [opt.onNote], [opt.maxIds], [opt.disputeCheck], [opt.nowMs] | 提煉檢定標準之符合度掃描(唯讀) |
+| extractScanOf | rep | 掃描結果 → 總覽之形狀(與他工作之掃描合併用;抓取套件之 standardsScanOf):標準列之對象改為 EXTRACT_SCAN_OBJECT;AI 列之計數欄 null 補 0、 |
+| planCoreStockFix | deps, [opt], [opt.stds], [opt.ids], [opt.limit], [opt.material], [opt.at] | 預演:列出各核心之處置(不寫任何東西) |
+| applyCoreStockFix | deps, plan, [opt], [opt.material], [opt.at], [opt.stamp], [opt.ledgerFile], [opt.onRow] | 套用預演之計畫:核心逐件以現值重算再寫(經核心寫入器)、即記帳;修不了者登錄使用者待判(同一核心同一標準一筆);已不再違反之未結登錄結案 |
+| verifyCoreStockChain | deps, rows | 套用後之連鎖斷言(本套件可驗者):核心列——狀態檔可寫、版號＝處置後應有者(有 ES3 修正者為處置前＋1)、內容指紋＝帳列之 after.hash(未被他處覆寫; |
+| readCoreStockLedger | file, [opt], [opt.since], [opt.at], [opt.allowBad] | 讀處置帳(JSONL;抓取套件之帳協定):本模組之列(核心列、核心物件之待判列與結案列),排除回退列與已被回退者;檔案不存在回空陣列 |
+| rollbackCoreStockFix | deps, rows, [opt], [opt.at], [opt.ledgerFile], [opt.acceptCurrent] | 回退(逐列;檔頭【回退逐列】):給定之列中本模組之列依逆序撤銷——核心列:現值版次＝處置後之版次者寫回處置前之整份狀態(同一落盤路徑之 restore; |
+| edgeSeenSyncOf | dirs | ES10 之邊庫快照之連鎖處理器(掛於關聯之存量處置之套用與回退;檔頭【連鎖】):字形修正後,快照中原與舊值同步者換為新值之簽章; |
+| stateFingerprintOf | state | 核心狀態之內容指紋:去落盤簿記(rev、renderHashes)與衍生欄位(條目與各方之 evidence)後之正規化 JSON 之雜湊——存量處置之帳列 after.hash |
+| coreFixOf | state, [ctx] | 核心之存量確定性處置 |
+| conflictGoneOf | s, o | 衝突已不成立(關聯段重評之撤銷／降級;帳驅動,事件為關聯套件之衝突事件帳 readConflictEvents,經 core/relatePackage): |
+| recheckItemsOf | s, o | 重審項(純判定):changed(被引用之存活出處內容已變)、conflict(衝突邊觸及被引用之存活出處而未見過)、conflictGone(見 conflictGoneOf;給 conflictEvents 才判)、 |
+| pickRecheck | items, slots, [o] | 本批之重審筆記(至多 slots 篇,同一篇之多項併為一篇):changed 先、conflictGone 次之、relationChanged／conflictReason(關聯變更,ES10)再次、 |
+| recheckDue | items, o | 僅重審 pass 是否到期:有立即到期之理由(URGENT_RECHECK_REASONS);或湊批之理由(conflict、partner)之篇數 ≥ 門檻; |
+| edgeSigOf | e | 邊之簽章(型別＋理由雜湊;差分用) |
+| edgeSnapshotOf | edges, at | 邊庫快照(寫檔之內容) |
+| relationEventsOf | prev, edges, [audit], [o] | 影響事件(快照差分;撤銷以稽核為證) |
+| impactOfCore | s, events, [o] | 一個核心之處置(純判定;不改狀態) |
+| applyImpact | s, plan, [o] | 套用處置於狀態(純函數;回傳新狀態):夥伴候選之增刪、重審項之併入(同一筆記同一邊者以新代舊)、已刪筆記之夥伴移除 |
+| impactLedgerRowsOf | events, perCore, at | 處置紀錄之列(寫 extract-impact.jsonl):candidate／drop-candidate／recheck 逐事件逐核心一列;none 依理由彙整一列(邊 id 清單); |
+| registerHolds | env, ctx, o, opt | 待判登錄(先記後寫之「記」;落盤之前):逾限筆記(ES15;未涵蓋逾限、md 讀不到逾限)、出處支持覆核判不了之筆記(ES9 筆記層;首次 pipeline、 |
+| closeHolds | env, ctx, o | 落盤之後之結案與檢核紀錄:重送已涵蓋(ES15)、ES9 筆記層重送後已涵蓋且未再判不了、爭議(ES14)與主張層(ES9 存量、ES8)之已判定者結案; |
+| settleHolds | env, ctx, o, rev | 狀態無變(不落盤)之專步落帳:登錄即寫、結案即寫(無落盤可失敗,不須補償;ctx 之 rev 為現 rev) |
+| compensateHolds | env, ctx, concept, undo | 落盤失敗之補償(先記後寫之「撤銷」):依登錄之逆序還原前像——有前像者寫回(同鍵重登會改 tries／owner／at 並清重試要求,不以結案代之)、 |
+| sweepStaleHolds | env, log, stat | 清掃已不適用之未結待判(維護段;置於重送名單之前——否則落盤未完成之假待判會被重送):逐類判準—— |
+| claimChecksOf | env, coreId, s | 本核心各主張之檢核紀錄(物件 claim;ES9 存量與 ES8 之須檢判定用) |
+| esPageSizeOf | std, [pageSize] | 該標準之每頁案數(ES8 恆 1;安裝方之逐案執行器用之公開 API——評分之角色以抓取套件之 benchPintOf 驗角色參數) |
+| esPageOf | std, cases, o | 一頁之組法(頁組法六條件見檔頭;不呼叫 AI) |
+| esPagesOfCases | std, cases, o | 全部頁之組法:依題組之序每 esPageSizeOf 案一頁 |
+| esVotesOf | page, data | 一席回覆之逐項票(正式之單票驗證;項編號限本頁) |
+| esByMatchOf | vote, [expect], [idOf], [o] | 受支持之票所列之支持出處是否合應然(ES9／ES8 同一規則):票所列(標號換成 id)須非空且皆屬應然之 by;應然未列 by 者——required 為 true |
+| esSupportClassOf | vote, [expect], [idOf] | ES9 之類別(supportClassOf;應然列了支持之出處者,受支持之票所列須非空且皆屬應然——否則 ES_BY_MISMATCH) |
+| esOrphanClassOf | vote, [expect], [idOf] | ES8 之類別(supported／none／unsure;應然為 supported 者,票所列之支持筆記須非空且皆屬應然——否則 ES_BY_MISMATCH) |
+| esSynonymClassOf | vote | ES11 之類別 |
+| esExpectClassOf | std, expect | 應然之類別(與各標準之票之類別同一組) |
+| esSuiteProblems | set | 題組層之出處一致性:同一出處 id 於題組內(各案之出處、爭議各方之出處)之標題與內文須相同——頁內以出處 id 去重標號(同正式),內容不同即頁內只見 |
+| coreStateOf | [spec], [o] | 案 → 合成之核心狀態(見檔頭【案 → 合成之核心狀態】):精簡之描述補齊正式條目之全部欄位;未給 id 者依集合序配發(C1、D1、P1、Q1…)、編號計數接在 |
+| disputeCaseOf | input, [o] | 題組之爭議 → 合成之核心狀態與正式之受檢項(dissolveUsableOf 與題組之檢核同讀):各方之出處為題組之出處;所引主張(claims)成為狀態中之主張, |
+| dissolveUsableOf | vote, input, domain, [o] | 非對立之票之拆解欄位是否可用(與正式爭議覆核之拆解同一路徑,見檔頭【拆解可用】) |
+| reviseReasonsOf | votes | 修訂案之覆核說明:案之結構化投票(兩席判語氣超出證據之票 [{ verdict, reason }])經正式之 notSupportedReasonsOf(同正式修訂提示詞之項之 reasons) |
+| reviseVotesProblems | votes | 修訂案之投票之形狀與可修訂性(正式之 revisableOf:成立不受支持、原因含 overclaim、無 contradicted) |
+| reviseCaseOf | input, domain, [o] | 修訂案(見檔頭【修訂案】):原操作、受檢項、修訂項之欄與閘 |
+| esDisputeClassOf | vote, input, domain, [o] | ES14 之類別(對立與否;非對立之票之拆解欄位不可用者為 ES_NOT_NOFIELDS) |
+| esCaseInputProblems | std, c | 題組之案之最小形狀(頁組法所讀之欄位;各標準之應然另驗) |
+| extractPromptId | domain, seats | 提煉提示詞識別(檢定標準 ES15 之重送條件):起草提示詞模板(空輸入)＋規則表＋起草席位鏈——任一改變即視為「提示詞或席位已變」 |
+| stageExtract | [opt], [opt.chain], [opt.tap], [opt.domain], [opt.shouldStop], [opt.minNotes], [opt.notesPerTarget], [opt.parallel], [opt.categoryFallback], [opt.benchRoleOf], [opt.deadline], [opt.minRemainingMs] | 提煉子階段:選題(概念層、類別層後備)→ 並行逐核心(待審裁決 → 整併(到期時)→ 3+3 提煉批次×追趕)→ 軟性截止。 |
+| aiCallLogOf | tag, log, add | 逐棒日誌與呼叫計數(各棒之 onCall;3+3、待審、各專步與同義專步同一份):每次失敗之嘗試 WARN、成交 INFO、全鏈失敗 WARN |
+| backoffDaysOf | n | 專步失敗之退避天數(第 n 次連續失敗後:1、2、4 天,之後恆 4 天;各專步與同義專步同一規則) |
+| stepFailNote | n | 判定小組專步(爭議、存量、失撐、同義)之專步層失敗之日誌尾段:連續次數與退避(持續失敗須看得見;次數即失敗帳之 &lt;mode>Tries) |
+| mwLoadState |  | 錨點:loadState(載入真理):狀態檔分流(正常／壞檔或遺失而上一版救得回者立即修復——隔離、高水位、落盤、投影／遺失而無上一版則跳過／ |
+| mwSelectNotes | [opt], [opt.notesPerTarget] | 錨點:selectNotes(選篇):候選以狀態之 consumed 再濾一次;配發 N 代號;分節摘要。待審模式以待審操作所引之筆記為「批」;整併模式無筆記 |
+| mwPass |  | 錨點:pass(3+3 提煉:三家獨立起草 → 整合 → 審計 → 修訂 → 終審 → 程式套用;workflow/runPass)。 |
+| mwRenderState |  | 錨點:renderState(版型組裝:自狀態渲染 md,不落地;replace 此環＝換核心版型) |
+| mwPersistState |  | 錨點:persistState(落盤:dirty → 狀態(CAS)→ 再驗 rev → md(手改偵測)→ cores 記錄 → extractedAt → 分身 → 清 dirty) |
+| failStreaksOf | env, ledger, stat | 各專步之專步層連續失敗(失敗帳之 &lt;mode>Tries;僅重審、本質、判定小組三專步):現存核心(非 merged)之鍵中之最大值,同義專步取其全域鍵—— |
+| createSteps | o | 本輪之步驟序列與專步排程(提煉段於選題後建立):serve(t)＝一個目標之步驟序列(待審 → 專步之目標 → 整併(到期時)→ 提煉批次×追趕; |
+| consumeRegenIntents | env, log | 重練意圖之消化(每輪開工;ops/regenCore 先記之意圖):已完成者清該核心之失敗帳與影響留待後刪意圖(帳之寫者只有管線); |
+| redoDirtyProjections | env, domain, log, stat | 前次中斷者之投影補做(dirty 標記;無 AI):標記所指之核心可讀者以狀態重建投影並計一次修復,標記一律清除 |
+| maintainCores | env, domain, log, stat, k | 每輪開工之無 AI 維護(停用輪之後、時間守門之前;順序 dirty 補做 → 本步 → 選題):逐主核心一次載入、至多一次寫入—— |
+| runSynonymStep | o | 同義核心核對專步 |
+| triedOf | r | 每次嘗試之成交／失敗(遞補鏈逐家;失敗者留原文前 400 字供診斷——否則長時間失敗後落遞補者原因無紀錄) |
+| extractAiCall | ai, o | 單棒之呼叫(見檔頭之步驟與歸類) |
+| callerOf | ai, [common] | 單棒之呼叫函數(一份;3+3 之各棒、待審裁決、各判定小組專步與同義專步之 call 皆以之組):把每段共同之選項(截止感知、逐棒紀錄、 |
+| extractFanout | ai, o | 起草三席(多開;同一份提示詞,三席並行,不進工作流之內建整合——候選交呼叫端之程式處理) |
+| applyWithInvariants | state, ops, applyCtx, [o] | 套用＋尾端寫入＋不變式;違反者逐條剔除後重套 |
+| remapRefs | op, map | 操作內之 '@ref' 改寫(含 sides／sides_add 之 claims 與文字中之〔@ref〕) |
+| prefixCandidate | delta, seat, [state] | 候選加席位前綴:每條操作給穩定 id(a{席}_{n})、ref 改為 a{席}_{ref}、引用同步改寫;skipped 與衝突去向之宣告(conflicts,檢定標準 ES5)標席位。 |
+| trialApply | state, ops, ctx | 試套:以 applyDelta 套於複本(不落盤),標出會被拒收之操作(_trial＝理由) |
+| voteOps | cands | 跨候選計票:每條操作之支持席位(以實際成交 provider 去重) |
+| programUnion | cands, votes | 程式聯集(整合失敗之降級):保留全部未被試套拒收之操作,相似者合為一條(取票多、文字長者為代表,出處取聯集),每條附 _via |
+| refAliasOf | ops, defs | 整合員對同差量 ref 之改名表(候選 ref → 輸出 ref):候選定義操作(帶 ref)之承接者(輸出中同操作種類、_via 含其 _oid 之第一條)帶 ref 且名不同者入表—— |
+| validateVia | ops, byOid | 驗證整合者之輸出:每條須以 via 指回候選操作;操作種類須同所引候選之一;改狀態類之目標須同所引候選(目標為同差量 ref〔'@名'〕且整合員已改名者, |
+| droppedMajority | cands, votes, integrated | 「多數支持卻未被整合收入」之操作(交審計) |
+| applyRefAliases | ops | ref 別名(新增轉確認後,原 ref 之引用改指既有條目 id) |
+| refsOf | op | 操作所引之同差量 ref(去 @;含 sides 之 claims 與文字中之〔@ref〕) |
+| normalizeBareRefs | ops, names | 漏寫 @ 之 ref 補回:引用欄位之值等於某個已知 ref 名(候選或本差量所定義)而非既有條目編號者,改為 '@名' |
+| closeRefs | ops, cands | ref 依賴閉包:整合(或程式聯集、修訂)後之操作所引之 '@ref' 未在本差量定義時—— |
+| stripProgramFields | op | 去掉程式欄位(送模型或 applyDelta 前;_i 由 applyVerdicts 自行管理) |
+| runDisputePass | o, o.state, o.concept, o.ids, o.domain, o.seats, o.ai, [o.notesById], [o.contentOf], [o.noteKeyOf], [o.at], [o.keyOf], [o.shouldStop], [o.remainingMs], [o.onCall], [o.producedOf], [o.locale], [o.log] | 爭議覆核專步 |
+| relationContextRows | edges, ctx | 關聯脈絡之列(純函數):只列至少一端在本批之邊;衝突型在前 → 邊時刻新到舊 → 端點 id(截斷於 max 時保留最新者,與輸入序無關)。 |
+| runOrphanPass | o, o.state, o.concept, o.ids, o.domain, o.seats, o.ai, [o.notesById], [o.contentOf], [o.keyOf], [o.at], [o.shouldStop], [o.remainingMs], [o.onCall], [o.producedOf], [o.log] | 失撐主張之專責佇列專步 |
+| pendingReviewPromptOf | o | 待審裁決之提示詞(終審席;runPending 與評分之待審裁決角色同讀):仍有效之待審操作之出處(含爭議各方之出處)由筆記 id 換成本批代號(與一般差量 |
+| runPending | o, o.state, o.concept, [o.scope], [o.batch], o.domain, o.seats, o.ai, [o.notesById], [o.contentOf], [o.at], [o.keyOf], [o.shouldStop], [o.remainingMs], [o.onCall], [o.producedOf], [o.supportCheck], [o.locale], [o.log] | 待審裁決(終審席,單次呼叫) |
+| inferOp | o | 補丁 adds 之操作缺 "op" 時,依欄位推定(只推定無歧義者;修訂員常把完整操作放進 adds 卻漏了 "op":"add") |
+| issueOnOp | x, op | 意見是否指向某操作(ref＝操作之 _oid、目標 id 或新項之 ref;補丁守門、終審剔除之閘與評分之審計角色同一判準)。 |
+| normalizeIssues | issues | 審計意見正規化:ref(操作 id 或條目 id)、severity、type、detail、fix |
+| removalIssueOf | op, issues, [types] | 移除判準之意見面(單一來源):哪一筆審計意見足以使某建設性操作被移除——意見指向該操作(issueOnOp),且依其類型: |
+| removalAllowed | op, state, issues, [reason] | 移除一條操作是否合法(補丁守門,依類別) |
+| applyPatch | ops, patch, ctx | 套用修訂補丁 {edits, adds, removes}(依 ref＝操作之 _oid 定位;不以序號,序號會因移除而位移) |
+| gateVerdicts | ops, verdicts, ctx | 終審裁決之閘門:剔除建設性操作須合補丁守門(否則改為 keep 並記錄);以 ref(_oid)或 i 定位,回傳以 i 為鍵之裁決供 applyVerdicts; |
+| lengthIssues | ops, limits | 超限之操作 → 程式意見(交修訂縮寫):判準即 applyDelta 之拒收判準(stores/coreDelta 之 opLengthProblem 單一來源)。 |
+| trimToLimit | text, limit | 新核心之本質定稿前仍超過硬上限時之最後防線:取至句界(。；！？)使其落在上限內;句界皆放不下則取至逗號,再不行硬截 |
+| stateView | state, batchText, lenOf, budget, [opt] | 狀態視圖:放得下給全文(visible＝null);放不下時依與本批之相關度挑全文條目,其餘列索引 |
+| rulesTextOf | domain, state | 規則表文字(起草、整合、審計、修訂、終審、待審裁決共用之單一來源):domain.rules＋條件規則 |
+| touchedText | state, ops | 被操作觸及之既有條目(全文;供審計、修訂、終審與待審裁決) |
+| runPass | o, o.state, o.concept, [o.scope], o.batch, [o.relations], [o.mode], [o.claimsCap], [o.onCall], [o.producedOf], o.domain, o.seats, o.ai, [o.notesById], [o.contentOf], [o.at], [o.keyOf], [o.shouldStop], [o.remainingMs], [o.promptBudget], [o.integrate], [o.candidates], [o.recheck], [o.supportCheck], [o.locale], [o.log] | 一次提煉 pass |
+| supportClassOfOp | xs | 一操作之各受檢項之判定 → 類別 |
+| runSupportGate | o | 出處支持之新進覆核(見檔頭) |
+| supportHoldClosure | ops, seed, refsOf | 留待之閉包:留待之操作(seed)所定義之 ref 被他操作引用者,引用者一併留待(否則引用者以「所引新項不存在」被拒而遺失);遞迴至不再增加 |
+| runSupportStockPass | o, o.state, o.concept, o.ids, o.domain, o.seats, [o.reviseSeat], o.ai, [o.notesById], [o.contentOf], [o.keyOf], [o.at], [o.shouldStop], [o.remainingMs], [o.onCall], [o.producedOf], [o.locale], [o.log] | 出處支持之存量覆核專步 |
+| applyVerdicts | delta, verdicts, [opt] | 套用終審裁決(逐操作:keep／drop／doubt／fix;於配號前套用,故不產生跳號)——終審不得新增操作,fix 不得增加出處 |
+| pendingReviewOps | state | 取出仍有效之待審操作(目標已為終態或不存在、或所依出處全數已撤者丟棄;新增類操作無目標,只以出處判),供下次交終審席以獨立差量裁決 |
+| extractBenchRoleOf | id | 依 id 取角色 |
+| runExtractBench | roleId, opt | 提煉之 AI 能力評分(單一角色;判準、分頁、失敗與停測、回傳形狀見核心之 runBench) |
+| planExtractBench | roleId, [opt] | 評分之準備(不呼叫 AI):驗題組、建 domain、分頁、組各頁提示詞並算指紋(核心之 planBench) |
+| parseExtractBenchArgs | argv | 解析 --role 並取出其餘參數(其餘參數交核心逐角色解析;--role 缺值、重複、不認得即拋;all 時給 --cases 或角色專屬參數即拋);--lang 由本套件取出 |
+| runExtractBenchCli | argv, [inject], [inject.aiAdapter], [inject.log] | 命令列主流程:解析 --role(與 --lang)→ 各角色之準備期檢核(全部角色皆過才開始)→ 依序交核心之 runBenchCli(逐回進度檔、報表、--board 評比表; |
+| WKnowledgeExtract |  | 通用知識提煉套件 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -181,6 +557,83 @@ await test()
 //     calls: [ 'draft', 'draft', 'draft', 'integrate', 'audit', 'accept' ]
 //   }
 // ]
+```
+
+---
+
+## 用法
+
+最小範例:以替身置換 AI 調度層(`cfg.aiAdapter`),不連網、不呼叫真 AI 即可跑完一輪。實際使用請照第 3 節〈快速開始〉(內建席位需 opencode CLI,見第 2 節);勿直接改本範例執行——它寫入示範資料,末行會刪除整個 `workDir`。較完整之離線示範見上方 Installation 之 Example。
+
+```js
+import fs from 'fs'
+import WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
+
+let workDir = './_demo_knowledge_extract' //知識庫根目錄(唯一必填)
+let notesDir = `${workDir}/knowledge/notes`
+fs.mkdirSync(notesDir, { recursive: true })
+
+//輸入: 已關聯之筆記(記錄與 md); 此處直接寫入
+let notes = [['accretion-disk', '黑洞吸積盤之輻射機制'], ['black-hole-spin', '以鐵譜線輪廓量測黑洞自旋']].map(([id, title]) => {
+    let file = `${notesDir}/${id}.md`
+    let summary = `${title}之重點`
+    fs.writeFileSync(file, `---\ntitle: "${title}"\nslug: "${id}"\nconcepts: ["黑洞"]\ntype: "note"\n---\n\n# ${title}\n\n## 一句話重點\n\n${summary}\n\n## 核心知識\n\n- ${summary}\n`, 'utf8')
+    return { id, title, category: '方法與技術', concepts: ['黑洞'], summary, claimType: '實證研究', evidenceLevel: '中', file, createdAt: '2026-09-01T00:00:00+08:00', relatedAt: '2026-09-02T00:00:00+08:00', extractedAt: '' }
+})
+
+//AI 調度層替身: 起草者每篇筆記提一條主張並立本質, 整合收第一份候選, 審計無意見, 終審全部保留
+let reply = (prompt) => {
+    if (/^你是.*?的提煉器。/.test(prompt)) {
+        //提示詞內各篇筆記之行首為「### N1 標題」; 主張文字不可提及筆記代號
+        let adds = [...prompt.matchAll(/^### (N\d+) (\S*)/gm)].map((m, k) => ({ op: 'add', ref: `r${k}`, kind: 'rule', text: `主張：${m[2]}`, basis: '案例', sources: [m[1]], critique: '僅單一案例', pros: ['出處未載'], cons: ['出處未載'] }))
+        return { ops: [...adds, { op: 'essence', text: '吸積盤與黑洞自旋相扣', claims: ['@r0'], reason: '首版' }], skipped: [] }
+    }
+    if (/^你是.*?的整合員。/.test(prompt)) {
+        let lines = (prompt.split(/^【候選 (\d+)】$/m)[2] || '').split('\n').filter((l) => /^a\d+_\d+（/.test(l))
+        let ops = lines.map((l) => {
+            let op = JSON.parse(l.slice(l.indexOf('{')))
+            delete op._oid
+            return { ...op, via: [l.match(/^(a\d+_\d+)（/)[1]] }
+        })
+        return { ops, skipped: [] }
+    }
+    if (/^你是.*?的審計員。/.test(prompt)) return { issues: [] }
+    return { verdicts: [...prompt.matchAll(/^i=(\d+) \{.*\}$/gm)].map((m) => ({ i: Number(m[1]), action: 'keep' })) }
+}
+let answer = (prompt, opt) => {
+    let json = reply(prompt)
+    let ok = typeof opt?.check !== 'function' || !!opt.check(json)
+    return ok ? { ok: true, json, providerId: 'stub', ms: 1, tried: [{ providerId: 'stub', outcome: 'ok' }] } : { ok: false, error: '替身形狀不合', tried: [] }
+}
+let wkf = {
+    runFanout: async ({ task, agents }) => ({ ok: true, agents: agents.map((a) => answer(task, a)) }),
+    callAi: async (prompt, opt) => answer(prompt, opt),
+}
+let aiAdapter = {
+    getWkf: () => wkf,
+    seatSpec: (seat) => (seat ? { use: seat.use, fallback: [], timeoutMs: 60000 } : null),
+    recordCall: () => {},
+}
+
+let flow = WKnowledgeExtract.createKnowledgeExtract({
+    workDir,
+    aiAdapter,
+    extract: { minNotes: 2, perRun: 1 }, //調低門檻以適應 2 篇筆記
+    scheduleLimitMin: 60,
+})
+let stores = flow.openStores()
+await stores.notes.insertNew(notes)
+await flow.closeStores(stores)
+
+let report = await flow.run() //一輪: 選題 → 起草、整合、審計、修訂、終審 → 寫狀態檔與核心 md
+
+stores = flow.openStores()
+let cores = await stores.cores.select()
+await flow.closeStores(stores)
+console.log(report.ok, cores.map((c) => `${c.concept}｜${c.noteCount} 篇`))
+
+fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
+// => (日誌行之後) true [ '黑洞｜2 篇' ]
 ```
 
 ---
@@ -718,3 +1171,8 @@ createKnowledgeExtract({
 - **評分(`--role`、`runExtractBench`)之停測判準收嚴**:只有冷卻原因為 `rate-limit`、`detect`(或錯誤訊息含限流字樣)才立即停測該模型;`streak`、`budget`、`quota` 之冷卻改記為執行錯誤、計入連續失敗,達停測門檻才停(詳見第 15 節〈停測〉)。評分結果之失敗類別欄因而可能由「額度用盡或限流」變為「執行錯誤」。
 - **經 `cfg.aiOptions.persistStore` 注入持久層者**:健康降序(`ai.healthStreak`)之連續失敗數改由調度層的遞補層持久計數,跨行程累計(成交歸零、達門檻以 `streak` 冷卻);`ai.cooldownMs` 為 0 時不計連敗、健康降序無效果。本套件預設不注入持久層,連敗仍只在行程內累計。
 - **其餘不變**:截止判斷(`errorType:'budget'` 與整輪剩餘)、斷網不計、席位形狀與預設席位、提示詞與指紋皆未改。
+
+---
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-knowledge-extract/global.html).
