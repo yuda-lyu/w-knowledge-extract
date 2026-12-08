@@ -1,20 +1,20 @@
 {
   "name": "w-knowledge-extract",
-  "version": "1.0.90",
+  "version": "1.0.91",
   "description": "通用知識提煉之管線:核心知識提煉、變更更新與檢定標準",
   "main": "dist/w-knowledge-extract.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "w-knowledge-capture": "^1.0.78",
-    "w-knowledge-relate": "^1.0.70",
-    "w-knowledge-summarize": "^1.0.71",
-    "wsemi": "^1.9.107"
+    "w-knowledge-capture": "^1.0.79",
+    "w-knowledge-relate": "^1.0.71",
+    "w-knowledge-summarize": "^1.0.72",
+    "wsemi": "^1.9.108"
   },
   "devDependencies": {
-    "w-data-pipeline": "^1.0.76",
-    "w-dispatch-ai": "^1.0.145",
-    "w-orm-lmdb": "^1.0.106",
-    "w-package-tools": "^1.1.37"
+    "w-data-pipeline": "^1.0.77",
+    "w-dispatch-ai": "^1.0.146",
+    "w-orm-lmdb": "^1.0.107",
+    "w-package-tools": "^1.1.39"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
