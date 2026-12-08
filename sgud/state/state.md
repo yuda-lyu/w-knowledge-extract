@@ -1,11 +1,11 @@
-# 現況（w-knowledge-extract）— 2026-12-04
+# 現況（w-knowledge-extract）— 2026-12-08
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，下文與分檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
 
 ## 身分與位置
 
-- 套件名 `w-knowledge-extract`（`package.json` 之 version 現為 1.0.83；版號由發布流程升）。入口 `src/WKnowledgeExtract.mjs`（具名＋預設匯出同一組）、總組裝 `createKnowledgeExtract`、執行期件 `createExtractRuntime`、物件 `extractObject.mjs`；`main` 指 `dist/w-knowledge-extract.umd.js`。`unit-extract-package` ④ 之「舊名」為暫名 `w-knowledge-extractor`／`createKnowledgeExtractor`／`WKnowledgeExtractor`（負向守門）。
+- 套件名 `w-knowledge-extract`（`package.json` 之 version 現為 1.0.83；版號由發布流程升）。入口 `src/WKnowledgeExtract.mjs`（只有具名匯出，無 default；鐵則 13）、總組裝 `createKnowledgeExtract`、執行期件 `createExtractRuntime`、物件 `extractObject.mjs`；`main` 指 `dist/w-knowledge-extract.umd.js`。`unit-extract-package` ④ 之「舊名」為暫名 `w-knowledge-extractor`／`createKnowledgeExtractor`／`WKnowledgeExtractor`（負向守門）。
 - 依賴（2026-12-04 對 `package.json`）：抓取 npm `w-knowledge-capture` ^1.0.72（埠 `core/capturePackage.mjs`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`）、摘要 npm `w-knowledge-summarize` ^1.0.65（埠 `core/summarizePackage.mjs`）、關聯 npm `w-knowledge-relate` ^1.0.64（埠 `core/relatePackage.mjs`；測試橋接 `test/tools/relateForTest.mjs` 另取 `w-knowledge-relate/test/tools/relateTestKit.mjs`）、`wsemi` ^1.9.99、`json5` ^2.2.3（`standards/parse.mjs` 之寬鬆 JSON）；devDependencies：`w-data-pipeline` ^1.0.72、`w-dispatch-ai` ^1.0.138、`w-orm-lmdb`（測試用）、`w-package-tools`（`toolg/`；mocha 隨之安裝）。
 - 被誰用：使用端經 `w-knowledge-extract/src/WKnowledgeExtract.mjs` 取用；本套件在最上層，無下游套件。
 - 發布狀態：已依自有套件佈局重整（2026-11-02）；發布與推送由使用者與自動化流程處理。
@@ -13,7 +13,7 @@
 ## 佈局（2026-11-02 重整）
 
 - 原始碼全在 `src/`（根層 5 檔＋`bench/ core/ domain/ guards/ ops/ stages/ standards/ stores/ workflow/`；`bench/cases/` 十四份內建題組）；`test/`（`*.test.mjs`＋`tools/`＋`golden/`）；`toolg/`（`addVersion`、`modifyReadme`、`cleanFolder`、`gDocsExams`、`gDistRollup`、`genDocsDist`，皆標準寫法）；`g.mjs`（離線範例：3 篇筆記 → 一則核心，不連網、不呼叫真 AI）；`dist/`、`docs/` 為產製物。
-- 編譯：`node toolg/gDistRollup.mjs` 產出 `dist/w-knowledge-extract.umd.js`（`runin: 'nodejs'`；external：node 內建九項、`json5`、`opencc-js`、`tree-kill`、`dayjs`／`dayjs/plugin/utc.js`、`@mozilla/readability`、`jsdom`、`playwright`、`rss-parser`、`lmdb`）；dist 以 `require` 載入之具名匯出（512）與 ESM 入口集合、型別完全相同。警告兩條皆固有（入口具名與預設並存；umd 以 browser 環境編譯時提示 node 內建模組，皆已 external）。
+- 編譯：`node toolg/gDistRollup.mjs` 產出 `dist/w-knowledge-extract.umd.js`（`runin: 'nodejs'`；external：node 內建九項、`json5`、`opencc-js`、`tree-kill`、`dayjs`／`dayjs/plugin/utc.js`、`@mozilla/readability`、`jsdom`、`playwright`、`rss-parser`、`lmdb`）；dist 以 `require` 載入之具名匯出（512）與 ESM 入口集合、型別完全相同。入口無 `export default`（鐵則 13；2026-12-08，未發布；具名匯出 540 不變）。固有警告：umd 以 browser 環境編譯時提示 node 內建模組（皆已 external）。
 - 印出之命令列用法一律為實際路徑：`node src/bench/cli.mjs`、題組 `src/bench/cases/<角色 id>-generic.json`。
 - JSDoc：`src/` 匯出函數 341 個，說明、`@param`、`@returns`、`@example` 皆 341/341；匯出常數 171/171；可實跑之範例 249 則經腳本實跑核對 `// =>`，92 則標 `need test in nodejs.`（需真實儲存或 AI）。其後新增之匯出函數 `es5ReopenOf` 亦具說明、`@param`、`@returns`、`@example`（範例已實跑核對）；`maintainCores` 之 JSDoc 補列 `env.relEdges`、`env.rs4Held`。新增之匯出函數 `removalIssueOf`（`workflow/reviewGuards`）亦具說明、`@param`、`@returns`、`@example`（範例已實跑核對）。EXT-38～40 新增之匯出函數（`core/rejectKinds` 之 `rejectKindOf`／`rejectTag`／`rejectStatKey`／`rejectStatSplit`／`kindTally`／`passKindStats`、`core/producedChain` 之 `callRoleOf`／`triedProviderOf`／`producedOfCalls`／`producedMetaOf`／`standardsFixProducedOf`、`ops/rollbackCore`、`ops/coreVersionsByProvenance`、`stores/coreStore` 之 `hasCoreArchive`、`stores/extractHolds` 之 `coreHoldsToCloseOf`）與匯出常數皆具說明、`@param`、`@returns`，可實跑之範例已核對 `// =>`（需真實儲存者標 `need test in nodejs.`）；`reviewGuards.removalAllowed` 之範例輸出改含 `kind`。入口具名匯出由 512 增為 540（含第二輪新增之 `standardsFixProducedOf`、`STANDARDS_FIX_STAGE`；`dist/` 由發布流程重產）。
 
@@ -21,6 +21,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-08 | 主入口去掉 `export default`（鐵則 13；`composeNamespaces` 保留作載入期檢查；測試與 `g.mjs` 改 `import * as`）後全套（`npm test`，經 quiet-run 鎖） | 1155 通過／0 失敗／14 待決（改前 1154 通過；增 1 案＝載入期檢查之涵蓋）；`dist/`、`docs/` 未重產 |
 | 2026-12-04 | 配合抓取套件 1.0.72 之時刻參數收嚴（EXT-41；使用端第 878 項；摘要 1.0.65、關聯 1.0.64、`wsemi` 1.9.99、`w-dispatch-ai` 1.0.138）後全套（`npm test`，經 quiet-run 鎖，PATH 移除 AI CLI） | 定稿全套 1154 通過／0 失敗／14 待決（待決名單同改前）；改前（原依賴、原碼）1140 通過／0 失敗／14 待決，升版後未改碼同數（無案轉紅）。修前紅 8 案（`unit-extract-stockfix` 4、`-provenance` 2、`-rollback` 1、`-time-zone` 1），外審後再增之案紅 2（`since` 重讀、回退之時刻檢查）。變異 13 殺、1 等價（`applyCoreStockFix` 時鐘檢查之 `required`：`stockAtOf` 之回傳恆為真值）。`dist/` 重建（外部清單不變；UMD 與 ESM 具名匯出各 540 一致）、乾淨目錄離線安裝實跑兩入口行為一致。eslint：改動檔問題數同 HEAD。**未呼叫 AI；未在正式庫實跑** |
 | 2026-11-11 | 上游連動驗收（`w-dispatch-ai` 1.0.86、抓取 1.0.18、摘要 1.0.15、關聯 1.0.14；冷卻／健康／預算之結構性修正）後全套（`npm test`，經 quiet-run 鎖） | 1140 通過／0 失敗／14 待決（同上）。升版後修前 1135 通過／4 失敗（`unit-settings` 3：鍵序 1、型別 `growth` 缺邊界樣本 2；`unit-extract-bench` 1：假冷卻事件未帶 `reason`），修後 0 失敗；較修前增 1 案（`unit-extract-bench`〈冷卻事件之 reason 決定是否停測〉）。`src/` 只改 `core/extractSettings.mjs` 一行（`EXTRACT_AI_DEFAULT` 迭代預設物件之鍵〔以 `k in AI_SCHEMA` 篩〕而非 schema 之鍵，鍵序同抓取套件）；README 更新 `ai` 段表、〈停測〉、新增〈Breaking changes〉。eslint：改動之 3 個檔問題數同 HEAD（31／13／20，皆既有）。`src/` 盤點（`budgetMs`、`errorType:'budget'`、`skipped`、`cooled`、`healthStreak`）見下〈上游連動〉。**未呼叫 AI；未在正式庫實跑** |
 | 2026-11-09 | 測試檔不另定義共用件之名（GEN-19 自動守門；使用端 Gitea #117）：`unit-extract-package` ⑧ 新增 2 案（判準自檢、全測試檔掃描） | 全套（`npm test`，經 quiet-run 鎖）1139 通過／0 失敗／14 待決（同上）；較上列增 2 案（皆在 `unit-extract-package` ⑧）。單檔：`unit-extract-package` 42 通過（原 40）、`unit-extract-rollback` 21 通過；受改名／改匯入影響之三檔（`unit-extract-opstandards`、`-upstream-budget`、`-reject-kinds`）共 155 通過。守門修前紅：改名前命中 4 處（`unit-extract-rollback:noAi`、`unit-extract-opstandards:ANN`、`-reject-kinds:ANN`、`-upstream-budget:ANN`；家皆為 `test/tools/extractKit.mjs`），只改 `noAi` 後剩 `ANN` 三處，全改後為空。`src/`、`test/tools/`、版號未動 |

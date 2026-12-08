@@ -1,11 +1,12 @@
 // WKnowledgeExtract.mjs — 主入口:通用知識提煉套件
 //
 // 安裝即用(僅 workDir 必填);設定、詞彙、提示詞皆有通用預設,安裝方逐鍵覆寫即可收斂到自己的主題。
-// 全部積木具名匯出,並預設匯出同一物件——安裝方依自己的管線自由組裝,不需改套件。
+// 全部積木具名匯出(無 default:建置入口 default 與具名混用即建置失敗)——安裝方依自己的管線自由組裝,不需改套件;
+//   整組以 import * as 取用(以套件名經 dist 之 UMD 取用者得同一組)。
 //
-// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;預設匯出物件由同一組命名空間合成,
-//   具名匯出與預設物件必然同一組名稱(不另手寫名稱清單——三處各寫一份必然漂移)。
-// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(合成之規則取抓取套件之
+// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;同一組命名空間列入 NAMESPACES 供載入期重名檢查,
+//   兩者必然同一組模組(不另手寫名稱清單——各寫一份必然漂移)。
+// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(檢查之規則取抓取套件之
 //   composeNamespaces,四套件同一份)。
 // 【不轉出抓取、摘要與關聯套件之件】core/capturePackage.mjs(抓取埠)、core/summarizePackage.mjs(摘要埠)與 core/relatePackage.mjs(關聯埠)
 //   為取用三套件之單一匯入點,不是本套件之公開模組;三套件之件請自其套件取用。
@@ -165,7 +166,7 @@ export * from './bench/extractBench.mjs'
 export * from './bench/cli.mjs'
 
 /**
- * 公開模組之命名空間(預設匯出物件之來源;與上方 export * 為同一組模組)
+ * 公開模組之命名空間(載入期重名檢查之對象;與上方 export * 為同一組模組)
  *
  * @type {Array}
  */
@@ -198,12 +199,13 @@ const NAMESPACES = [
  * ⑥ 免費 AI 能力評分:判定類六角色(出處支持覆核、出處修訂、失撐找支持、爭議覆核、同義覆核、同義提議)與工作流類八角色(3+3 之各棒、待審裁決、本質、整併),共十四角色(runExtractBench、runExtractBenchCli)
  * ⑦ 日誌與報告契約:外部巡檢判讀提煉段之字樣與 report 鍵(EXTRACT_LOG_KNOWN、EXTRACT_LOG_MUST_SEE、EXTRACT_LOG_PARSE、EXTRACT_REPORT_KEYS)
  *
- * @returns {Object} 回傳套件物件,含 createKnowledgeExtract、createExtractObject、createExtractRuntime、子階段工廠、設定預設
- *     (resolveExtractSettings、EXTRACT_*)、詞彙(resolveExtractVocab 等)、domain 工廠、檢定標準、存量掃描與處置、維運件、AI 能力評分與
- *     日誌契約等(與具名匯出同一組)
- * @throws {Error} 兩個公開模組匯出同名而不同實體時於載入期拋出
+ * 本入口只有具名匯出(無 default):createKnowledgeExtract、createExtractObject、createExtractRuntime、子階段工廠、設定預設
+ * (resolveExtractSettings、EXTRACT_*)、詞彙(resolveExtractVocab 等)、domain 工廠、檢定標準、存量掃描與處置、維運件、AI 能力評分與
+ * 日誌契約等。兩個公開模組匯出同名而不同實體時,本入口於載入期拋出 Error。
+ *
+ * @namespace WKnowledgeExtract
  * @example
- * import WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
+ * import * as WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
  *
  * //零注入:僅 workDir 必填(金鑰放 workDir/.env;預設 AI 席位為免金鑰之免費模型)
  * let flow = WKnowledgeExtract.createKnowledgeExtract({
@@ -213,7 +215,6 @@ const NAMESPACES = [
  * let report = await flow.run() //提煉一輪, my-kb/knowledge/core 之核心 md 隨之更新, 結束後寫 log/<day>/<stamp>-run.json
  * console.log(report.ok)
  */
-const WKnowledgeExtract = composeNamespaces('WKnowledgeExtract', NAMESPACES)
 
-
-export default WKnowledgeExtract
+//載入期重名檢查(回傳值不用):export * 遇同名而不同實體會靜默剔除該名,由此呼叫於載入時拋錯
+composeNamespaces('WKnowledgeExtract', NAMESPACES)

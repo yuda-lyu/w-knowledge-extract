@@ -383,7 +383,6 @@ A general-purpose pipeline for knowledge extraction: building per-concept core k
 | planExtractBench | roleId, [opt] | 評分之準備(不呼叫 AI):驗題組、建 domain、分頁、組各頁提示詞並算指紋(核心之 planBench) |
 | parseExtractBenchArgs | argv | 解析 --role 並取出其餘參數(其餘參數交核心逐角色解析;--role 缺值、重複、不認得即拋;all 時給 --cases 或角色專屬參數即拋);--lang 由本套件取出 |
 | runExtractBenchCli | argv, [inject], [inject.aiAdapter], [inject.log] | 命令列主流程:解析 --role(與 --lang)→ 各角色之準備期檢核(全部角色皆過才開始)→ 依序交核心之 runBenchCli(逐回進度檔、報表、--board 評比表; |
-| WKnowledgeExtract |  | 通用知識提煉套件 |
 
 <!-- wpt:api:end -->
 
@@ -398,7 +397,7 @@ npm i w-knowledge-extract
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-knowledge-extract/blob/master/g.mjs)]
 ```alias
 import fs from 'fs'
-import WKnowledgeExtract from './src/WKnowledgeExtract.mjs'
+import * as WKnowledgeExtract from './src/WKnowledgeExtract.mjs'
 
 
 let { createKnowledgeExtract } = WKnowledgeExtract
@@ -567,7 +566,7 @@ await test()
 
 ```js
 import fs from 'fs'
-import WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
+import * as WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
 
 let workDir = './_demo_knowledge_extract' //知識庫根目錄(唯一必填)
 let notesDir = `${workDir}/knowledge/notes`
@@ -701,7 +700,7 @@ npm i w-knowledge-extract
 ## 3. 快速開始
 
 ```js
-import W from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
+import * as W from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
 
 const flow = W.createKnowledgeExtract({
     workDir: 'd:/my-kb', //唯一必填(與摘要、關聯套件同一個 workDir:讀其 notes 與 relations)
@@ -1157,6 +1156,10 @@ createKnowledgeExtract({
 ---
 
 ## Breaking changes
+
+**入口不再有 default 匯出;以原始碼路徑取用者改 `import * as`**
+
+- `w-knowledge-extract/src/WKnowledgeExtract.mjs` 只有具名匯出。以原始碼路徑取用整組者改 `import * as W from '…'`;具名匯入之寫法不變。以套件名 `import W from 'w-knowledge-extract'`(UMD)取得整組之寫法不變,惟該物件不再含 `default` 鍵。
 
 **配合上游 `w-knowledge-capture` 1.0.72(時刻參數須帶時差)、`w-knowledge-summarize` 1.0.65、`w-knowledge-relate` 1.0.64、`wsemi` 1.9.99**
 

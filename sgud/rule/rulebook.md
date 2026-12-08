@@ -51,6 +51,7 @@
 10. **提示詞為契約**：17 鍵提示詞之基準檔 `test/golden/`；改提示詞＝改題目識別，須以正式 prompt＋正式席位對凍結輸入實測後才算驗證。實測之載具＝該提示詞對應之評分角色題組（`node src/bench/cli.mjs --role <角色> --models <正式席位> --runs 2`；判定走正式路徑），判準＝逐案兩回全過；替代文字亦可行（優化）時才做舊／新 A/B；舊字樣與程式不一致之修正（如不可逆清單依 `TERMINAL_OPS` 產生）只做驗證、不設 B 臂。驗證不過之回退判準＝換席（該席位不得擔任該角色），不回舊字樣。golden 變更之步必附對應角色之正式席位實跑結果。**程式以字面判讀之要求，提示詞須以同樣之字面寫出**（EXT-37）。
 11. **發布面**（GEN-18）：`package.json` 之 `main` 指 `dist/w-knowledge-extract.umd.js`，**不設 `exports`／`files`**、**不提供 `.npmignore`**（npm 包＝git 版控內容：`src/`、`dist/`、`docs/`、`sgud/`、`test/`〔含 `test/tools/`〕、`toolg/` 隨包，`CLAUDE*.md` 由 `.gitignore` 排除）。守門：`unit-extract-package` ②〈發布面〉〈打包清單〉。
 12. **原始碼規範**：`src/` 每個匯出函數皆有說明、`@param`、`@returns`、`@example`（`// =>` 為實跑輸出；需真實儲存或 AI 者標 `need test in nodejs.`）；`node node_modules/jsdoc/jsdoc.js -c .jsdoc` 須成功；import 取 wsemi `wsemi/src/<函數>.mjs`、lodash-es 單函數路徑（本套件 `src/` 無直接 import）、node 內建模組在 `src/` 無前綴；`toolg/gDistRollup.mjs` 之 external／globals 自 `src/WKnowledgeExtract.mjs` 之 import 圖盤點（原則見該檔檔頭）。
+13. **建置入口只用具名匯出**（對應 w-package-tools R29：`umd`／`iife`／`cjs`／`amd` 之入口同時有 default 與具名匯出即建置失敗）：主入口不得有 `export default`（整組以 `import * as` 取用；以套件名經 UMD 取用者得同一組）；`composeNamespaces('WKnowledgeExtract', NAMESPACES)` 仍須於模組頂層呼叫作載入期重名檢查（回傳值不用），`NAMESPACES` 與 `export *` 為同一組模組。守門：`unit-extract-entry`。盤點見下表。
 
 ## 套件審計之規則（EXT-23～EXT-34；其後新增者依序附於末）
 
@@ -113,6 +114,7 @@
 | 舊名與領域詞 | `git grep --untracked -nE "\bdistill|\borganize" -- src test README.md g.mjs toolg`；`git grep --untracked -nE "量化|台股" -- src g.mjs toolg README.md` | 皆應為空 |
 | JSDoc 與文件 | `node node_modules/jsdoc/jsdoc.js -c .jsdoc`；`node toolg/gDocsExams.mjs` | exit 0、無 ERROR |
 | 編譯 | `node toolg/gDistRollup.mjs`；`require('./dist/w-knowledge-extract.umd.js')` 具名匯出集合＝`src/WKnowledgeExtract.mjs` | exit 0；集合與型別相同 |
+| 入口匯出形式（鐵則 13） | `git grep -n "export default" -- src/WKnowledgeExtract.mjs` | 0 筆 |
 | 打包清單 | `npm pack --dry-run --json`（`unit-extract-package` ② 守） | 含 `sgud/` 與 `test/tools/`；不含 `CLAUDE*.md`、`tmp/`、`test/_tmp/` |
 
 ## 測試清單（`test/`）

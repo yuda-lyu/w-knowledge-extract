@@ -1,25 +1,27 @@
-// unit-extract-entry.test.mjs — 入口契約:具名匯出與預設匯出為同一組成員、全部公開模組之匯出皆掛入入口(同名即同一實作)、無名稱衝突、
+// unit-extract-entry.test.mjs — 入口契約:只有具名匯出(無 default)、全部公開模組之匯出皆掛入入口(同名即同一實作)、無名稱衝突、
 //   不轉出抓取、摘要與關聯套件之件、關鍵積木存在
 // 規則(出自 WKnowledgeExtract 檔頭):
-//   ①公開模組各列一次,具名匯出與預設物件由同一組命名空間合成,必然同一組名稱
+//   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者:三個單一匯入點 core/capturePackage.mjs(抓取埠)、core/summarizePackage.mjs(摘要埠)、core/relatePackage.mjs(關聯埠)——不是本套件
 //     之公開模組;三套件之件自其套件取用
 //   ④拆檔不得隱性丟名:現入口之名集 ⊇ 拆檔前之名集(凍結之清單)
 // 名稱之全集由各公開模組之命名空間推導(不手寫全部名稱:他模組新增之匯出自然掛入);關鍵積木之抽查只列既有之名。
-// 【本檔為入口四條規則之唯一家】具名＝預設、無 undefined 成員、全部公開模組之具名匯出掛入入口、入口成員恰為其聯集——unit-extract-package 不另寫
+// 【本檔為入口四條規則之唯一家】只有具名匯出、無 undefined 成員、全部公開模組之具名匯出掛入入口、入口成員恰為其聯集——unit-extract-package 不另寫
 //   (其 ③ 只守與上游之撞名與各模組之預設匯出;同一規則只一份)。原始檔之走訪取抓取套件之共用件 sourceFilesOf(經 captureForTest)。
 // 執行:自套件根 node <mocha> test/unit-extract-entry.test.mjs
 // 【以本檔位置定根,不用 cwd】本測試會 import(＝執行)根下每一支 .mjs,套件根須與 cwd 無關
 
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import WKnowledgeExtract, * as NS from '../src/WKnowledgeExtract.mjs'
+import * as WKnowledgeExtract from '../src/WKnowledgeExtract.mjs'
 import * as CapturePort from '../src/core/capturePackage.mjs'
 import * as SummarizePort from '../src/core/summarizePackage.mjs'
 import * as RelatePort from '../src/core/relatePackage.mjs'
-import { sourceFilesOf } from './tools/captureForTest.mjs'
+import * as ExtractDomainNs from '../src/domain/extractDomain.mjs'
+import { sourceFilesOf, lexSource } from './tools/captureForTest.mjs'
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -113,13 +115,21 @@ describe('unit-extract-entry', function() {
 
     this.timeout(60_000)
 
-    it('具名匯出與預設匯出為同一組名稱、同一實體;預設物件不含 default 鍵', () => {
-        const named = Object.keys(NS).filter((k) => k !== 'default').sort()
-        const dflt = Object.keys(WKnowledgeExtract).sort()
-        assert.deepEqual(named, dflt, '兩種取用方式之成員須完全相同')
-        for (const k of named) assert.equal(NS[k], WKnowledgeExtract[k], `${k}:具名與預設須為同一實體`)
+    it('入口只有具名匯出(無 default;建置入口 default 與具名混用即建置失敗)', () => {
         assert.equal('default' in WKnowledgeExtract, false)
-        assert.ok(named.length > 300, `入口之名過少:${named.length}`)
+        const n = Object.keys(WKnowledgeExtract).length
+        assert.ok(n > 300, `入口之名過少:${n}`)
+    })
+
+    it('載入期重名檢查之涵蓋:入口於頂層呼叫 composeNamespaces,所收命名空間之模組與 export * 之模組逐一相同', () => {
+        // 規則①②:漏列於 NAMESPACES 之模組,其同名衝突於載入時不會被抓到(export * 只會靜默剔除該名)
+        const { skeleton, strings } = lexSource(fs.readFileSync(path.join(PKG, 'src', 'WKnowledgeExtract.mjs'), 'utf8'))
+        const stars = [...skeleton.matchAll(/^export\s*\*\s*from\s*"#(\d+)#"/gm)].map((m) => strings[Number(m[1])])
+        const nsImports = new Map([...skeleton.matchAll(/^import\s*\*\s*as\s+(\w+)\s+from\s*"#(\d+)#"/gm)].map((m) => [m[1], strings[Number(m[2])]]))
+        const listed = (skeleton.match(/^const NAMESPACES\s*=\s*\[([^\]]*)\]/m)?.[1] || '').split(',').map((s) => s.trim()).filter(Boolean)
+        assert.ok(stars.length >= 60, `export * 過少(掃描失效):${stars.length}`)
+        assert.deepEqual(listed.map((id) => nsImports.get(id)).sort(), [...stars].sort())
+        assert.match(skeleton, /^composeNamespaces\("#\d+#",\s*NAMESPACES\)/m, '須於模組頂層呼叫(載入時執行)')
     })
 
     it('入口成員皆有定義(無 undefined 成員)', () => {
@@ -209,11 +219,11 @@ describe('unit-extract-entry', function() {
             'ISSUE_TYPES', 'RECHECK_REASONS', 'RECHECK_SKIP', 'KEY_OF_PREFIX']
         for (const k of OBJECTS) assert.equal(typeof WKnowledgeExtract[k], 'object', k)
         // 執行期件之提示詞覆寫表即 domain 之同一實體(組裝者一處取齊)
-        assert.equal(WKnowledgeExtract.EXTRACT_PROMPT_SIGS, NS.EXTRACT_PROMPT_SIGS)
+        assert.equal(WKnowledgeExtract.EXTRACT_PROMPT_SIGS, ExtractDomainNs.EXTRACT_PROMPT_SIGS)
     })
 
     it('入口名集 ⊇ 拆檔前之名集(經改名對照;拆檔不得隱性丟名:兩模組同名而不同實體時 export * 會靜默剔除該名)', () => {
-        const now = new Set(Object.keys(NS).filter((k) => k !== 'default'))
+        const now = new Set(Object.keys(WKnowledgeExtract))
         assert.ok(Object.isFrozen(NAMES_BEFORE_SPLIT) && NAMES_BEFORE_SPLIT.length === 438, '名集凍結且完整')
         assert.deepEqual(Object.keys(RENAMED_SINCE_SPLIT).filter((k) => !NAMES_BEFORE_SPLIT.includes(k) || now.has(k)), [], '改名對照之舊名須在拆檔前之名集、且已不在現入口')
         const want = NAMES_BEFORE_SPLIT.map((k) => (k in RENAMED_SINCE_SPLIT ? RENAMED_SINCE_SPLIT[k] : k)).filter((k) => k !== null)

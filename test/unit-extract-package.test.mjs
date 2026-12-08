@@ -42,7 +42,7 @@ import { isBuiltin } from 'node:module'
 import * as CapturePort from '../src/core/capturePackage.mjs'
 import * as SummarizePort from '../src/core/summarizePackage.mjs'
 import * as RelatePort from '../src/core/relatePackage.mjs'
-import WKnowledgeExtract, * as NS from '../src/WKnowledgeExtract.mjs'
+import * as WKnowledgeExtract from '../src/WKnowledgeExtract.mjs'
 import { resolveExtractSettings, EXTRACT_DEFAULT, EXTRACT_AI_DEFAULT } from '../src/core/extractSettings.mjs'
 import { EXTRACT_VOCAB_DEFAULT, resolveExtractVocab, extractGuideDefaultOf } from '../src/core/vocab/extractVocab.mjs'
 import {
@@ -703,7 +703,7 @@ describe('unit-extract-package', function() {
             }
         })
 
-        it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeExtract.mjs 存在(具名＝預設等入口之四條規則見 unit-extract-entry,不另寫)', () => {
+        it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeExtract.mjs 存在(只有具名匯出等入口之四條規則見 unit-extract-entry,不另寫)', () => {
             // 規則(移植指定詞):自有套件發布後 main 指 UMD、原始碼在 src/,下游一律以「套件名/src/入口檔」取 ESM 入口——
             //   套件不設 exports(設了即擋掉該子路徑與 test/tools 之深層路徑),入口檔須實際存在於 src/
             assert.equal(pkg.main, `dist/${pkg.name}.umd.js`)
@@ -805,7 +805,7 @@ describe('unit-extract-package', function() {
         const ASSEMBLY_KEY_NAMES = Object.freeze(['CFG_KEYS', 'DATA_KEYS', 'PROMPT_KEYS', 'COLLECTION_KEYS'])
 
         it('本套件入口之具名匯出 ∩ 三上游主入口之具名匯出＝∅,總組裝之鍵集名除外(判準自檢:上游實有之名會被抓到)', async () => {
-            const mine = Object.keys(NS).filter((k) => k !== 'default')
+            const mine = Object.keys(WKnowledgeExtract)
             assert.ok(mine.length >= 20, `入口之名過少:${mine.length}`)
             const probe = mine.find((k) => !ASSEMBLY_KEY_NAMES.includes(k))
             for (const p of Object.values(PORTS)) {
@@ -822,7 +822,7 @@ describe('unit-extract-package', function() {
             const asm = await import(pathToFileURL(path.join(ROOT, 'src/createKnowledgeExtract.mjs')).href)
             for (const k of ASSEMBLY_KEY_NAMES) {
                 assert.ok(Object.prototype.hasOwnProperty.call(asm, k), `總組裝須匯出 ${k}`)
-                assert.equal(NS[k], asm[k], `${k} 須為總組裝之一份`)
+                assert.equal(WKnowledgeExtract[k], asm[k], `${k} 須為總組裝之一份`)
             }
             for (const p of Object.values(PORTS)) assert.deepEqual(ASSEMBLY_KEY_NAMES.filter((k) => k in p.ns), [], `${p.file} 不得列總組裝之鍵集名`)
         })
