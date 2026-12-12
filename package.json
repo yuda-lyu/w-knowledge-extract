@@ -1,13 +1,13 @@
 {
   "name": "w-knowledge-extract",
-  "version": "1.0.98",
+  "version": "1.0.99",
   "description": "通用知識提煉之管線:核心知識提煉、變更更新與檢定標準",
   "main": "dist/w-knowledge-extract.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "w-knowledge-capture": "^1.0.87",
-    "w-knowledge-relate": "^1.0.78",
-    "w-knowledge-summarize": "^1.0.79",
+    "w-knowledge-capture": "^1.0.88",
+    "w-knowledge-relate": "^1.0.79",
+    "w-knowledge-summarize": "^1.0.80",
     "wsemi": "^1.9.112"
   },
   "devDependencies": {
