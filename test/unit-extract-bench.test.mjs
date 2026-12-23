@@ -1017,6 +1017,21 @@ describe('unit-extract-bench', function() {
             assert.deepEqual(v.map((x) => x.cls), ['same', 'different', 'unsure', null, null])
         })
 
+        it('編號之收受同正式:覆核票只收整數(字串、布林、陣列之項不算該編號)——缺項者據實說無該項、回覆欄取所採之項;出處修訂另收整數字串(同 supportFixesOf)', () => {
+            for (const index of ['1', '1.0', ' 1 ', true, [1], '0x1']) {
+                const odd = { index, verdict: 'different', reason: WHY }
+                const syn = (checks) => judgePage('synonym-check', [es11('a')], { checks })[0]
+                assert.equal(syn([odd]).problem, '回覆無 index 1 之裁決', JSON.stringify(index))
+                const r = syn([odd, { index: 1, verdict: 'same', reason: WHY }])
+                assert.deepEqual([r.cls, r.fields.replied], ['same', 'same'], JSON.stringify(index))
+            }
+            for (const index of [true, [1], '0x1']) {
+                const fix = judgePage('support-revise', [rev('f')], { fixes: [{ index, drop: true }] })[0]
+                assert.deepEqual([fix.cls, fix.problem], [null, '回覆無 index 1 之項'], JSON.stringify(index))
+            }
+            assert.equal(judgePage('support-revise', [rev('d', { expect: { drop: true } })], { fixes: [{ index: '1', drop: true }] })[0].cls, 'ok', '整數字串照收')
+        })
+
         it('出處修訂:應然 drop 者回 drop → ok、改寫 → drop;應然 fix 者回 drop → fix;改寫套回後過守門與納入閘(陷阱主張刪光條件 → gate、數字不見於出處 → gate)才判謂詞(conditionsAny／periodAny／textMustNot);無該項、無 text 亦非 drop、同編號多份 → 無裁決', () => {
             const dropCase = rev('d', { expect: { drop: true } })
             const one = (c, fix) => judgePage('support-revise', [c], { fixes: [{ index: 1, ...fix }] })[0]

@@ -2,7 +2,8 @@
 //   P1 一個概念跑一輪(替身 AI):changelog 末筆帶 produced——stamp 等於該輪之 stamp、steps 之角色與席號與成交者(providerId)對得上各次呼叫、promptFp 等於評比機制之指紋、pkg、at
 //   P2 起草席失敗而遞補:steps 為遞補者、failures 列失敗者(去金鑰序號);整條鏈皆敗之棒不入產出鏈;各 pass 皆經 producedMetaOf 寫入
 //   P3 重練後新核心之第一版為 regen-core、其後為 extract;總組裝之輪次:produced.stamp 等於該輪 run.json 之 stamp(兩輪各自一值)
-//   P4 依產出鏈取版本 coreVersionsByProvenance:stamp／stage／provider／seat／since／until 之條件、「且」、多步者同一步須同時合 provider 與 seat、舊記錄(無 produced)不出現、純讀
+//   P4 依產出鏈取版本 coreVersionsByProvenance:stamp／stage／provider／seat／since／until 之條件、「且」、多步者同一步須同時合 provider 與 seat、舊記錄(無 produced)不出現、純讀;
+//      未知之鍵、型別不符、since 晚於 until 即拋(先於讀集合)
 //   P5 既有 meta 欄位(accepted、degrade;待審之 step、reviewed、provider)與 produced 並存且不變
 //   P6 不呼叫 AI 之確定性寫入(stage standards-fix;規格 §2.1 單一形、§4;使用端 Gitea #109 主控裁示④):standardsFixProducedOf 之形與檢核、三個純函數之 produced 參數(加法)、
 //      changelog 寫入站點全集(盤點指令之靜態掃描)、撤出處／恢復之輪次內外 stamp(提煉維護)、依產出鏈取回該等版本(stage 選得到、provider 選不到);
@@ -232,6 +233,15 @@ describe('unit-extract-provenance', function() {
         const SEATS2 = { drafters: [{ use: 'e1' }, { use: 'e2' }, { use: 'e3' }], integrate: { use: 'i2' }, audit: { use: 'a2' }, revise: { use: 'r2' }, accept: { use: 'c2' } }
         const coresOf = async (f) => (await withStores(f, (s) => s.cores.select())).filter((c) => c.concept === concept)
         const queryOf = (o) => withStores(flow2, (s) => coreVersionsByProvenance(s, { dirs: flow2.info().dirs, ...o }))
+        /** 以只計讀取次數之空集合查(驗「拒收先於讀集合」);回 { q, reads } */
+        const countedQuery = () => {
+            let n = 0
+            const select = async () => {
+                n++
+                return []
+            }
+            return { q: (o) => coreVersionsByProvenance({ cores: { select } }, { dirs: flow2.info().dirs, ...o }), reads: () => n }
+        }
 
         before(async () => {
             work = `${root}/flow`
@@ -371,6 +381,72 @@ describe('unit-extract-provenance', function() {
             await assert.rejects(() => coreVersionsByProvenance(undefined, { dirs: {} }), /coreVersionsByProvenance 需要 stores\.cores\.select/)
             await assert.rejects(() => coreVersionsByProvenance({ cores: { select: async () => [] } }, {}), /coreVersionsByProvenance 需要 opt\.dirs/)
             await assert.rejects(() => coreVersionsByProvenance({ cores: { select: async () => [] } }, { dirs: { core: 'x' } }), /coreVersionsByProvenance 需要 opt\.dirs/)
+        })
+
+        // 條件之檢測(檔頭【條件之檢測】):丟掉一個條件會放寬成全部有產出鏈之版本,而選件之後接的是撤出
+        it('P4 未知之鍵即拋(誤拼之條件不當成未給;訊息列出該鍵與可用鍵),先於讀集合', async () => {
+            await assert.rejects(() => queryOf({ provder: 'nobody' }), { message: 'coreVersionsByProvenance 之 opt 含不認得之鍵：provder（可用：dirs、stamp、stage、provider、seat、since、until）' })
+            const { q, reads } = countedQuery()
+            for (const k of ['stmap', 'stages', 'Provider', 'seats', 'sience', 'untill', 'dir', 'concept']) {
+                await assert.rejects(() => q({ stage: 'extract', [k]: 'x' }), (e) => e.message.includes(`含不認得之鍵：${k}（`), k)
+            }
+            assert.equal(reads(), 0, '拒收先於讀集合')
+            assert.deepEqual([await q({}), reads()], [[], 1], '對照:合法之條件會讀集合')
+        })
+
+        it('P4 opt 只收一般物件:承自原型之條件不入未知鍵之檢查,誤拼者會放寬成全部,故整個拒收(先於讀集合);無原型之物件照收', async () => {
+            const { q, reads } = countedQuery()
+            const { select } = { select: async () => [] }
+            const stores = { cores: { select } }
+            class Cond {
+                get provder() {
+                    return 'x'
+                }
+            }
+            const dirs = { core: 'c', state: 's' }
+            for (const opt of [Object.assign(Object.create({ provder: 'x' }), { dirs }), Object.assign(Object.create({ provider: 'x' }), { dirs }), Object.assign(new Cond(), { dirs }), null, 'x', [], () => {}]) {
+                await assert.rejects(() => coreVersionsByProvenance(stores, opt), { message: 'coreVersionsByProvenance 之 opt 須為一般物件' })
+            }
+            assert.deepEqual(await coreVersionsByProvenance(stores, Object.assign(Object.create(null), { dirs })), [])
+            await q({})
+            assert.equal(reads(), 1)
+        })
+
+        it('P4 條件之型別:stamp／stage／provider 收非空字串或 null,seat 另收有限數字;其餘即拋(訊息不回顯值、先於讀集合)', async () => {
+            const { q, reads } = countedQuery()
+            const never = [NaN, Infinity, true, false, [], ['祕值'], {}, { a: '祕值' }, new Date(0), () => '祕值', 1n]
+            for (const k of ['stamp', 'stage', 'provider']) {
+                for (const v of [...never, 0, 20261108123000, '', '  ']) {
+                    await assert.rejects(() => q({ [k]: v }), { message: `coreVersionsByProvenance 之 opt.${k} 須為非空字串或 null` }, `${k}=${String(v)}`)
+                }
+            }
+            for (const v of [...never, '', '  ']) await assert.rejects(() => q({ seat: v }), { message: 'coreVersionsByProvenance 之 opt.seat 須為數字、非空字串或 null' }, `seat=${String(v)}`)
+            assert.equal(reads(), 0, '拒收先於讀集合')
+            const legal = [{ stamp: STAMP }, { stamp: null }, { stage: 'extract' }, { stage: null }, { provider: 'a:b' }, { provider: null }, { seat: 1 }, { seat: '1' }, { seat: null }, { stamp: undefined, stage: undefined, provider: undefined, seat: undefined }]
+            for (const o of legal) assert.deepEqual(await q(o), [], JSON.stringify(o))
+            assert.equal(reads(), legal.length, '合法者皆照查')
+        })
+
+        it('P4 since 晚於 until 即拋(先於讀集合);兩界相等者照查', async () => {
+            const [e1] = await entries()
+            const t1 = Date.parse(e1.produced.at)
+            const { q, reads } = countedQuery()
+            for (const o of [{ since: t1 + 1, until: t1 }, { since: new Date(t1 + 1000), until: e1.produced.at }]) {
+                await assert.rejects(() => q(o), { message: 'coreVersionsByProvenance 之 opt.since 不得晚於 opt.until' })
+            }
+            assert.equal(reads(), 0, '拒收先於讀集合')
+            assert.deepEqual((await queryOf({ since: t1, until: e1.produced.at })).map((x) => x.version), [1], '兩界相等＝恰為該刻')
+        })
+
+        it('P4 stamp／stage／provider／seat 各只讀一次:驗的值即比對的值', async () => {
+            const dirs = flow2.info().dirs
+            for (const k of ['stamp', 'stage', 'provider', 'seat']) {
+                let n = 0
+                const opt = { dirs }
+                Object.defineProperty(opt, k, { enumerable: true, get: () => (++n === 1 ? 'nobody' : undefined) })
+                assert.deepEqual(await withStores(flow2, (s) => coreVersionsByProvenance(s, opt)), [], `${k} 以首次讀得之值比對`)
+                assert.equal(n, 1, `${k} 只讀一次`)
+            }
         })
 
         it('P4 純讀:查詢前後核心狀態檔與 md 之內容逐位元組不變;舊記錄(changelog 筆無 produced)不出現在結果', async () => {

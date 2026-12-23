@@ -50,6 +50,8 @@
   - 盤點(本套件側):`grep -rn "appendFileSync" src` → 應無命中(JSONL 寫入皆經 `appendJsonlRows`,現為 `stages/extractChain`、`stages/extractMaintain`);`grep -rnE "JSON\.parse\((l|line)\b" src` → 應無命中(逐行讀取經 `readJsonlRows`)。上游三套件之同類盤點(`openRelateLedgers(` 各站點皆傳 `log` 或 `onCorrupt`、`dryRun`／`opt.apply` 預演分支不開帳等)見其各自 `sgud/rule/`;上游安裝版另有其他 `appendFileSync` 站點(如存量處置帳、衝突事件帳、關聯帳檔),不屬本套件判準。
   - 測試:`unit-extract-files`、`unit-core-store`。
 - **STD-27 覆核類判定之核對件一份(中性模組)、兄弟段同一處境同一處置、待判生命週期**:覆核類判定共用的核對件在上游(票的最短理由字數 `VERDICT_MIN_REASON`、逐項票讀法 `votesByIndexOf`、判定小組單頁執行 `runPanelPage`),本套件各覆核(ES9／ES8／ES14／ES11)只組提示詞與解析、不另寫;兄弟段同一處境同一處置——四專步與 ES9 新進之計次、留待、豁免不重登一律依 EXT-27。待判生命週期:登錄 → 結案 → 豁免三種出口各有可觀察條件(見 STD-07、STD-29)。
+  - **模型回覆之項編號先判型別再轉數字**：票之讀法 `votesByIndexOf` 只收整數；修訂席 `standards/supportRevise` 之 `supportFixesOf` 收整數與整數字串——`iseint` 通過才 `Number`。逕以 `Number` 轉者，`true`、`[1]`、`'0x1'` 皆成 1，會與正確之項併成同編號多份而兩者皆不採。評分（`bench/extractBench`）取回覆原項時各依其正式讀法：`rawsOf`（覆核票）同 `votesByIndexOf` 只收整數，`reviseVerdictOf`（修訂席）同 `supportFixesOf` 收整數與整數字串。
+  - 盤點：`git grep -nE "Number\([a-z]+\??\.index\)" -- src` → 3 處（`standards/supportRevise` 1、`bench/extractBench` 2），皆於同一行或前一行先經 `iseint`。
   - 盤點:`git grep --untracked -nE "VERDICT_MIN_REASON|votesByIndexOf\(" -- src` → 四專步之驗票與讀票處 `standards/{supportCheck,orphanCheck,disputeCheck,synonymCheck}`(`VERDICT_MIN_REASON` 取自抓取埠)。
   - 測試:`unit-extract-support`、`unit-extract-orphan`、`unit-extract-dispute`、`unit-extract-synonym`、`unit-extract-registry`。
 - **STD-28 判定小組之單頁執行器一份**:單頁執行骨架（第一、二席並行，第二席項序打亂；兩票不成立且可成立時叫第三席）只在摘要套件之 `runPanelPage`（opt-in 擴充，預設行為不變），本套件經 `standards/panelVotes.runPanelPages`（放不下對半分、單項仍放不下即「材料過大」、中止已判之頁照回）取用，各專步不另寫；執行器之呼叫包裝 `panelCallOf` 把呼叫端之 `call(段名, 席位, 提示詞)` 轉成單頁執行器之形狀，席位未設與放不下記入 track。

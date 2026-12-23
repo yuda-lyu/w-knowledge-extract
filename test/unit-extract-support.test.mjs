@@ -277,6 +277,14 @@ describe('unit-extract-support', function() {
             assert.deepEqual([...got.keys()], [1])
         })
 
+        it('supportFixesOf:編號收整數與整數字串;布林、陣列、小數、十六進位字串、空字串、null 等之項不採,也不與正確之項併成同編號多份', () => {
+            const keysOf = (index) => [...supportFixesOf({ fixes: [{ index, text: '甲' }] }, new Set([0, 1])).keys()]
+            for (const v of [1, '1', ' 1 ', '01']) assert.deepEqual(keysOf(v), [1], JSON.stringify(v))
+            for (const v of [true, false, [1], ['1'], [], {}, null, undefined, 1.5, '1.5', '0x1', '', ' ', '一', new Date(1)]) assert.deepEqual(keysOf(v), [], String(JSON.stringify(v)))
+            const got = supportFixesOf({ fixes: [{ index: 1, text: '甲' }, { index: true, text: '乙' }, { index: [1], text: '丙' }] }, new Set([1]))
+            assert.deepEqual([...got.entries()].map(([k, f]) => [k, f.text]), [[1, '甲']], '正確之修訂照採')
+        })
+
         it('runSupportRevise:修訂項連同出處入同一頁(放不下者不送、不截斷);一次呼叫;截止 → stopped', async () => {
             const content = { n1: 'x'.repeat(40), n2: 'y'.repeat(40) }
             const targets = [

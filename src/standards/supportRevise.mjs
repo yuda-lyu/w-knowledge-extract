@@ -10,6 +10,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { SUPPORT_PAGE_CHARS, SUPPORT_WORD } from './supportCheck.mjs'
 import { NO_MATERIAL_TEXT } from './panelVotes.mjs'
@@ -139,7 +140,7 @@ export const parseSupportRevise = (s) => replyObjectOf(s, ['fixes'], checkSuppor
 /**
  * 一席之修訂回覆 → 逐項修訂(text 非空者;drop 或缺者不列——呼叫端照原處置)
  *
- * @param {*} json 輸入 parseSupportRevise 之產物
+ * @param {*} json 輸入 parseSupportRevise 之產物(項之 index 收整數與整數字串;布林、陣列、小數、十六進位字串等之項不採)
  * @param {Set} indices 輸入送出之項編號
  * @returns {Map} 回傳 Map(項編號 → { text, conditions?, period? })
  * @example
@@ -150,8 +151,9 @@ export function supportFixesOf(json, indices) {
     const out = new Map()
     const bad = new Set()
     for (const f of isarr(json?.fixes) ? json.fixes : []) {
-        const i = Number(f?.index)
-        if (!Number.isInteger(i) || !indices.has(i) || f?.drop === true || !str(f?.text)) continue
+        if (!iseint(f?.index)) continue
+        const i = Number(f.index)
+        if (!indices.has(i) || f.drop === true || !str(f.text)) continue
         if (out.has(i)) bad.add(i)
         out.set(i, { text: str(f.text), ...(f.conditions !== undefined ? { conditions: strs(f.conditions) } : {}), ...(f.period !== undefined ? { period: str(f.period) } : {}) })
     }

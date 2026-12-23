@@ -41,6 +41,7 @@ import { fileURLToPath } from 'url'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import {
     oneline, textValueOf, textListOf, uniq, unknownKeysProblem, resolveLocale, STATUS,
@@ -263,13 +264,13 @@ const fanoutVia = (parse) => async (adapter, prompt, ctx) => {
 const rawVerdictText = (raw) => (isobj(raw) ? oneline(`${textValueOf(raw.verdict)}${isarr(raw.by) && raw.by.length ? `[${raw.by.map(String).join(',')}]` : ''}`, 60) : '')
 
 /**
- * 回覆中某編號之項(checks 之項;依序)
+ * 回覆中某編號之項(checks 之項;依序;編號只收整數,同正式之讀票 votesByIndexOf)
  *
  * @param {*} data 輸入回覆({ checks })
  * @param {Integer} k 輸入項編號
  * @returns {Array} 回傳項陣列
  */
-const rawsOf = (data, k) => (isarr(data?.checks) ? data.checks : []).filter((x) => Number(x?.index) === k)
+const rawsOf = (data, k) => (isarr(data?.checks) ? data.checks : []).filter((x) => x?.index === k)
 
 /**
  * 缺票之原因(同編號之票皆不合格、互相矛盾或無此編號;字樣取核心之 benchVoteMissingOf——各套件同一份,本套件只加回覆容器之形狀)
@@ -529,7 +530,7 @@ function reviseVerdictOf(data, c, at) {
     if (!isarr(data?.fixes)) return noVerdict(`回覆不含 fixes 陣列（${typeName(data)}）`, REVISE_BLANK)
     const page = revisePageAt(at.cases, at.domain)
     const k = at.index
-    const raws = data.fixes.filter((f) => Number(f?.index) === k)
+    const raws = data.fixes.filter((f) => iseint(f?.index) && Number(f.index) === k) // 編號之收受同 supportFixesOf
     if (!raws.length) return noVerdict(data.fixes.length ? `回覆無 index ${k} 之項` : '回覆之 fixes 為空', REVISE_BLANK)
     const got = supportFixesOf(data, new Set(page.items.map((x) => x.index)))
     const g = page.gates[at.index - 1]

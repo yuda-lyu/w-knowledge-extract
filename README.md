@@ -949,7 +949,7 @@ const rt = createExtractRuntime(cfg, settings, {
 |---|---|---|
 | `applyCoreStockFix` 之 `opt.at`(帳列、沿革、待判之登錄時刻與期限起點) | `undefined`／`null`／空字串:取 `deps.clock.iso8()`(回假值〔`''`、`null`、`undefined`、`0` 等〕者取現在,同抓取套件 `stockAtOf`;其餘須同格式)或現在 | `Error`(`invalid opt.at`／`invalid deps.clock.iso8()`);期限超出年份 9999 拋 `RangeError`;任何資料不改寫 |
 | `readCoreStockLedger` 之 `since` | 不篩(`undefined`／`null`／空字串) | `Error`(`invalid opt.since`);帳列之 `at` 非帶時差者(手改之舊值)依字面比較 |
-| `coreVersionsByProvenance` 之 `since`／`until`(另收毫秒數與 `Date`) | 不限(`undefined`／`null`) | `Error`;已存之 `produced.at` 不帶時差(手改之舊值)者,有時刻條件時不符 |
+| `coreVersionsByProvenance` 之 `since`／`until`(另收毫秒數與 `Date`) | 不限(`undefined`／`null`) | `Error`;`since` 晚於 `until` 亦拋;已存之 `produced.at` 不帶時差(手改之舊值)者,有時刻條件時不符 |
 | `extractHoldDeadlineOf` 之 `nowIso` | 必給 | `RangeError` |
 | `cfg.clock` 之 `iso8()` 回傳值 | 依 `timeZone` 建立 | 建構期 `Error`(`invalid cfg.clock.iso8()`) |
 | `rollbackCore` 之 `clock.iso8()`(寫入時刻,產出鏈格式 `±hh:mm`、不收 `Z` 與毫秒) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);任何寫入前(不留封存複本、不回退;`dryRun` 不取時刻) |
@@ -962,7 +962,7 @@ const rt = createExtractRuntime(cfg, settings, {
 | `requestRebaseline(dirs, at, ids, { by })`、`rebaselineIdsOf(dirs, { onError, stamp })` | 是／否 | 指示下一輪以現值重設內容基準(大量格式變動而非內容修訂時;內容變更守門所指);讀名單(壞檔回 [] 並回報;給 `stamp` 者並隔離壞檔,不給只回報、不改檔) |
 | `regenCore(stores, concept, { dirs, lockFile, staleMs, stamp, by, clock, dryRun })`、`listCores(stores)` | 是 | 打掉重練一個核心(刪核心記錄、封存狀態與 md、結案其未結待判並記重練意圖〔管線下一輪開工時清其失敗帳與影響留待〕——`stores.holds` 必給;下一輪以現有筆記從頭重練,筆記與其 `extractedAt` 不動;`lockFile` 給了即取鎖〔`staleMs` 為持鎖者未宣告陳舊期限時所用〕;`dryRun` 只回將封存之檔、將刪之記錄與將結案之待判,不寫)／列出核心 |
 | `rollbackCore(stores, concept, { dirs, domain, toVersion, lockFile, staleMs, stamp, by, clock, dryRun })` | 是 | 令一個核心回退至較早之版本(**只能回到上一份狀態 `.prev` 之版本**,即緊接於升版之後之前一版;不是者回 `{ ok:false, refused }`——`no-core`、`state-unreadable`、`no-prev`、`to-version-invalid`、`to-version-not-lower`、`version-unavailable`、`prev-mismatch`,不改任何東西)。被回退之版本先封存為狀態檔複本(`<state>/core/archive/<id>.state.json.rollback-<時戳>`);寫回 `.prev` 之內容並於 `changelog` 記一筆 `mode:'rollback'`(其 `produced.stage` 為 `rollback`、不呼叫 AI 故 `seat`／`provider` 同時 `null`、輪次外故 `stamp` 為 `null`);md 與核心記錄重渲染(須給 `domain`＝管線所用者,如 `flow.info().domains.extract`;回退後之 md 與該版當時之 md 逐位元組相同);該核心之未結待判結案(同 `regenCore`)。被回退之版本所消化之筆記回到未消化,下一輪依既有選篇規則重新處理。`stores.holds` 必給;`lockFile`／`dryRun` 同 `regenCore` |
-| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界;字串須帶時差,另收毫秒數與 `Date`);無 `produced` 之舊記錄不出現。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
+| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界;字串須帶時差,另收毫秒數與 `Date`);無 `produced` 之舊記錄不出現。條件給了而無效即拋(先於讀集合):第二參數非一般物件、不認得之鍵、`stamp`／`stage`／`provider` 非非空字串或 `null`、`seat` 非有限數字、非空字串或 `null`、時刻不合、`since` 晚於 `until`。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
 | `reviveClaims(deps, { core, ids, by, ruling, stamp, lockFile, staleMs })` | 是 | 還原可還原之撤回(存量覆核之「覆核無出處支持」、失撐之「出處已撤他篇無支持」)——使用者複核後裁示主張成立時;結案相關待判、寫檢核紀錄(使用者裁示)、記沿革;`changelog` 該筆(`mode: 'revive'`)帶 `produced`(`stage: 'standards-fix'`、`seat`／`provider` 為 `null`),`stamp` 由 `opt.stamp` 給(輪次內之呼叫者給 `ctx.stamp`,未給＝`null`;不合式即拋、未寫入);`lockFile`(`staleMs`)給了即取鎖。deps:`{ stores:{ notes, cores, holds, checks }, dirs, domain, clock?, log?, locale? }` |
 | `planCoreStockFix(deps, { stds, ids, limit, material, at })` → `applyCoreStockFix(deps, plan, { material, at, stamp, ledgerFile, onRow })` → `verifyCoreStockChain(deps, rows)`;`rollbackCoreStockFix(deps, rows, { at, ledgerFile, acceptCurrent })`(回退＝撤銷:核心之版次仍＝處置後者才寫回,其後被改寫者報 `conflicts`、不覆寫;`acceptCurrent` 記取代列)、`readCoreStockLedger(file, { since, at, allowBad })` | apply／rollback 時 | 核心之存量處置(預演 → 套用 → 回驗;回退逐列):可確定性修正者修正並記處置帳(抓取套件之帳協定,四工作與宿主同一本帳;讀帳遇無法解析之列即拒,`allowBad` 才略過;失敗之件逐件隔離、記 `{ id, object, error }`;升版者之 `changelog` 該筆〔`mode: 'stock-fix'`〕帶 `produced`〔`stage: 'standards-fix'`、`seat`／`provider` 為 `null`〕,`stamp` 由 `opt.stamp` 給〔未給＝`null`;不合式即拋、未寫入未記帳〕),修不了者一核心一標準登錄使用者待判;`coreFixOf(state, ctx)` 為單一核心之修正(`ctx.produced` 選給);`edgeSeenSyncOf(dirs)` 掛於關聯之邊存量處置(邊庫快照同步) |
 | `auditExtractStandards(deps, opt)` | 否 | 符合度掃描(§14) |
@@ -1156,6 +1156,12 @@ createKnowledgeExtract({
 ---
 
 ## Breaking changes
+
+**依產出鏈取版本之條件、模型回覆之項編號、參數表之換行**
+
+- **`coreVersionsByProvenance` 之條件給了而無效即拋**(先於讀集合):不認得之鍵(修前誤拼之條件靜默忽略,放寬成全部有產出鏈之版本);第二參數非一般物件,如 `Object.create(共用條件)` 或類別實例(修前承自原型之條件誤拼時不檢);`stamp`／`stage`／`provider` 非非空字串或 `null`、`seat` 非有限數字、非空字串或 `null`(修前多回空陣列;陣列之 `seat` 經轉字串比對而可能相符);`since` 晚於 `until`(修前回空陣列)。`undefined` 仍為未給,`null` 仍為「該欄為 `null` 者」(`since`／`until` 為不限)。
+- **修訂席回覆之項編號**(`supportFixesOf`):只收整數與整數字串;布林、陣列、十六進位字串等不採(修前經 `Number` 轉成該編號,與正確之修訂併成「同編號多份」而兩者皆不採)。評分之回覆欄與無裁決原因(`runExtractBench`)同正式之收受:出處修訂同上,各覆核票只收整數(修前以字串編號作答者,無裁決原因誤寫成「同編號之裁決互相矛盾」);類別、通過與否不變。
+- **核心 md 之參數表**:儲存格內之換行改為空白,一筆參數恰為一列(修前表格於換行處中斷)。只影響此類核心下次渲染之 md。
 
 **入口不再有 default 匯出;以原始碼路徑取用者改 `import * as`**
 

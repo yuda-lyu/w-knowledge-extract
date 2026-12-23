@@ -49,6 +49,24 @@ describe('unit-extract-domain', function() {
         assert.match(body, /## 提煉自\n\n- \[\[n1\]\] 筆記（來源）/)
     })
 
+    it('renderState:參數表之儲存格內換行(LF、CRLF、CR)換為空白——一參數一列,其後之參數不落在表外', () => {
+        for (const nl of ['\n', '\r\n', '\r', '\n\n']) {
+            const s = emptyState({ coreId: 'k', concept: '概念A', scope: 'concept' })
+            s.version = 1
+            s.parameters = [
+                { id: 'P1', name: `回看${nl}期`, value: `12${nl}個月`, conditions: `美股${nl}日頻`, period: `1990${nl}2020`, status: 'active', sources: ['n1'] },
+                { id: 'P2', name: '門檻', value: '0.5', conditions: '', status: 'active', sources: ['n1'] },
+            ]
+            const { body } = createExtractDomain({}).renderState(s, { notesById: new Map([['n1', { title: '筆記', sourceName: '來源' }]]) })
+            const lines = body.split(/\r\n|\r|\n/)
+            const from = lines.findIndex((x) => x.startsWith('| --- |')) // 表頭之分隔列
+            const rows = lines.slice(from + 1, from + 3)
+            const sp = nl === '\n\n' ? '  ' : ' '
+            assert.ok(from > 0 && rows[0].startsWith(`| P1 | 回看${sp}期 | 12${sp}個月 | 美股${sp}日頻 | 1990${sp}2020 | `), `${JSON.stringify(nl)}:${rows[0]}`)
+            assert.ok(rows[1].startsWith('| P2 | 門檻 | 0.5 |  |'), `${JSON.stringify(nl)}:${rows[1]}`)
+        }
+    })
+
     it('renderState:爭議各方出處＝直接出處 ∪ 所引主張之出處(只引主張之一方顯示主張之出處,不顯示「（無）」);待解問題章名不帶「供日後抓取」', () => {
         const s = emptyState({ coreId: 'k', concept: '概念A', scope: 'concept' })
         s.version = 2

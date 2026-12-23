@@ -36,7 +36,7 @@ import { makeEvidence, UNASSESSED } from '../stores/evidence.mjs'
 import { ANNOTATION_UNSTATED } from '../standards/coreStandards.mjs'
 import { doubtCheckedOf } from '../standards/disputeCheck.mjs'
 import { buildIntegratePrompt, buildAuditPrompt, buildRevisePrompt, buildAcceptAppendix } from './prompts.mjs'
-import { sha1 } from '../core/capturePackage.mjs'
+import { sha1, mdCell } from '../core/capturePackage.mjs'
 import { NOTE_PLACEHOLDERS, noTopEvidenceOf, NOTE_SECTION_TITLES } from '../core/summarizePackage.mjs'
 import { RELATE_SECTION_TITLES } from '../core/relatePackage.mjs'
 import { RECHECK_REASONS } from '../standards/recheck.mjs'
@@ -967,7 +967,8 @@ ${blocks}`
             }
             return out.join('\n').trim()
         }
-        const cell = (v) => String(v ?? '').trim().replace(/\|/g, '／')
+        // 表格儲存格:| 轉為全形(與筆記版型同一規則),換行壓成空白(一筆參數恰為一列;抓取套件之 mdCell)
+        const cell = (v) => mdCell(String(v ?? '').trim().replace(/\|/g, '／'))
         const params = (s.parameters || []).filter((p) => !TERM.has(p.status))
         const CT = CORE_SECTION_TITLES
         const paramTable = params.length

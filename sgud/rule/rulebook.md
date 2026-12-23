@@ -15,7 +15,7 @@
 | `rulebook_bench.md` | EXT-35 工作流類八角色評分題組之概念名（逐案概念名全集、反向案與排除案、盤點指令）；EXT-36 審計謂詞與正式移除判準共用一份、審計與起草題組之材料守則（逐案改動、限制、指紋） |
 | `rulebook_prompt.md` | EXT-37 提示詞須以字面寫出程式以字面判讀之要求（站點全集：已套二處、未套十四項待 A/B、刻意不套；盤點指令） |
 | `rulebook_provenance.md` | EXT-38 拒收／擋下／剔除／存疑之型別碼（單一來源 `REJECT_KINDS`、六組、日誌行插入位置、站點全集〔碼 → 分支 file:line〕）；EXT-39 核心版本之產出鏈（changelog 之 `produced`；step 角色對照表；不呼叫 AI 之確定性寫入之 stage `standards-fix`；changelog 寫入站點全集〔5 站〕）；EXT-40 核心回退 `rollbackCore` 與依產出鏈取版本 `coreVersionsByProvenance`（既有能力盤點、規則、限制） |
-| 本檔 | 鐵則、EXT-23～37、EXT-41、盤點指令、測試清單 |
+| 本檔 | 鐵則、EXT-23～37、EXT-41、EXT-42、盤點指令、測試清單 |
 
 ## 已移出
 
@@ -100,6 +100,9 @@
   - 刻意不收：只寫入、入口不解讀（`planCoreStockFix`／`rollbackCoreStockFix` 之 `opt.at`、`requestRebaseline` 之 `at`、`regenCore`／`reviveClaims` 之時鐘值）；讀本套件自寫欄位或內部時鐘值之 `Date.parse`（`stages/*`、`standards/disputeCheck`／`recheck`、`stores/conceptSelection`）；毫秒數值參數（`nowMs`、`now`）；直接組子階段（不經總組裝）之 `deps.clock`（公開組裝路徑於建構期驗）。
   - 盤點：`git grep -nE "Date\.parse\(|opt\.(at|since|until)\b|iso8\(\)|extractHoldDeadlineOf\(" -- src`——新增或改接受時刻字串之公開參數／設定鍵時同輪更新本條與 README §13 表。
   - 測試：`unit-extract-stockfix`〈時刻參數須帶時差〉、`unit-extract-provenance`〈P4 since／until 之時刻字串須帶時差〉〈P4 已存之 produced.at 不帶時差〉、`unit-extract-rollback`〈opt.clock 之 iso8() 不合寫入時刻之格式〉、`unit-extract-assembly`（自訂時鐘）、`unit-extract-time-zone`（UTC／台北／紐約子行程，探針 `test/tools/timeZoneProbe.mjs`）。
+- **EXT-42 核心 md 表格之儲存格一筆一列**：儲存格之文字出自模型回覆，可能含 `|` 或換行；`domain/extractDomain` 之 `cell` 先把 `|` 轉為全形（與筆記版型同一規則），再經抓取套件之 `mdCell` 把 LF、CRLF、CR 換為空白，不自寫換行之處理。漏了換行，該列之後的參數即落在表外。
+  - 盤點：`git grep -nE "mdCell\(|\| --- \|" -- src` → 儲存格函數 1 處、表頭分隔列 1 處，皆在 `domain/extractDomain`；新增表格須經同一 `cell`。
+  - 測試：`unit-extract-domain`〈renderState：核心版型〉〈renderState：參數表之儲存格內換行〉。
 - **測試件與守門**：暫存根一律 `extractTestKit` 之 `tmpRoot`／`removeRoots`（`before` 內建、`after` 回驗；模組層以 TMP 建構之 env 延後實例化，`mkEnvIn` 拒非絕對路徑）；原始檔走訪取抓取 `sourceFilesOf`（根為 `src/`）、JSONL 讀取取 `readJsonlRows`、概念折疊還原一律 `resetConceptFold()`、失敗帳讀取 `ledgerOf`、替身 `scriptAi` 之 `netDown`／`skipped`、`noAi`／`blankAi`；橋接三檔檔頭【移植】指定詞「<上游>/src/<入口>」「<上游>/test/tools/<檔>」皆可映射；README §17 表＝實際 `test/*.test.mjs`；固定埠 8881（死埠）、8882（假埠）、8883～8889 保留；真 AI 評分之工作目錄與報表一律 `WK_BENCH_OUT`（專案外絕對路徑）；golden 中立組以 `test/tools/regen-golden.mjs` 重產（預設預演、`GOLDEN_WRITE=1` 才寫；覆寫組 16 檔不可重產）。
   - 測試：`unit-extract-package` ⑧（暫存根、單例不跨檔汙染、測試檔不另定義共用件之名、橋接映射、README §17 ↔ 檔、固定埠與暫存敘述；各含判準自檢）、`unit-extract-golden`「重產工具」三案。
 
