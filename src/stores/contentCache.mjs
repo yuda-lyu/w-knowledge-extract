@@ -1,7 +1,8 @@
 // contentCache.mjs — 出處筆記之逐篇判定之快取(stores 層;派生檔):內容鍵快取、推定判定之快取與正文雜湊
 //
 // 【內容鍵快取】已消化筆記之內容鍵(domain.noteDigest 之 contentKey 的雜湊),以 mtime＋大小快取(dirs.state/extract-content.json,
-//   派生檔,缺／壞／版本不符即重建);md 讀不到 → null(不是「內容變為空」,不算變更、不入批)。
+//   派生檔,缺／壞／版本不符即重建);md 讀不到 → null(不是「內容變為空」,不算變更、不入批)。檔在而一時讀不到(占用)者不快取:
+//   記下即以 mtime、大小沿用,該篇之內容變更從此不再被看見。
 // 【推定之判定與其快取】核心 md 之推定標記(domain.renderState 之 ctx.noTopOf)須知出處筆記是否自承無最高證據等級之要件:判準為摘要套件之
 //   noTopEvidenceOf(與摘要之最高級要件同一判準),材料同摘要之讀法(caveats 取 md 之 frontmatter、無則取記錄;證據說明取 md)。逐篇判定以 md 之
 //   mtime＋大小快取(dirs.state/extract-notop.json;派生檔,規則或格式不符即重建)——渲染每輪逐核心進行,不快取即每輪重讀全部出處之 md。
@@ -11,7 +12,8 @@ import fs from 'fs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { oneline, readJson, sha1, writeFileAtomic, textValueOf as str } from '../core/capturePackage.mjs'
-import { evidenceCaveatsOf, evidenceNoteOf, noTopEvidenceOf, noteMaterialText, readMd } from '../core/summarizePackage.mjs'
+import { evidenceCaveatsOf, evidenceNoteOf, noTopEvidenceOf, noteMaterialText } from '../core/summarizePackage.mjs'
+import { readMdStrict } from './coreResume.mjs'
 import { CONTENT_CACHE_FILE, NO_TOP_CACHE_FILE } from './extractFiles.mjs'
 
 export { CONTENT_CACHE_FILE, NO_TOP_CACHE_FILE }
@@ -32,7 +34,7 @@ const CACHE_FORMAT = 2
  */
 export function bodyHashOf(md) {
     if (!md) return null
-    return sha1(noteMaterialText(md.body).replace(/\s+/g, ' ').trim())
+    return sha1(oneline(noteMaterialText(md.body), null))
 }
 
 /**
@@ -65,7 +67,13 @@ export function createContentCache(file, domain) {
         }
         const e = notes[note.id]
         if (isarr(e) && e[0] === st.mtimeMs && e[1] === st.size) return e
-        const md = readMd(note.file)
+        let md
+        try {
+            md = readMdStrict(note.file)
+        }
+        catch {
+            return null // 檔在而讀不到:不快取
+        }
         const key = md ? domain.noteDigest(note, md, {})?.contentKey : null
         const next = [st.mtimeMs, st.size, typeof key === 'string' ? sha1(key) : null, bodyHashOf(md)]
         notes[note.id] = next
@@ -85,8 +93,8 @@ export function createContentCache(file, domain) {
     }
 }
 
-/** 推定判定之快取之格式(材料之讀法或判定之式改變即換版);不符即重建 */
-const NO_TOP_FORMAT = 1
+/** 推定判定之快取之格式(材料之讀法或判定之式改變即換版;2:證據說明之切章改依 md 之章節);不符即重建 */
+const NO_TOP_FORMAT = 2
 
 /**
  * 筆記是否自承無最高證據等級之要件(推定之判準;檔頭【推定之判定與其快取】):摘要套件之 noTopEvidenceOf,材料同摘要之讀法——caveats 取 md 之
@@ -107,7 +115,7 @@ export function noteNoTopOf(note, md, rule) {
 /**
  * 推定判定之逐篇快取:{ f:格式, r:規則之指紋, notes:{ 筆記 id: [mtimeMs, size, 判定(0|1), 記錄之 caveats 指紋] } }——md 之 mtime 與大小皆同即沿用
  *   (同內容鍵快取之機制);判定之 caveats 取自 md 者記錄之指紋為 '',取自記錄者(md 無 caveats)記其指紋,記錄改了即重判。
- *   規則(或格式)與快取不符 → 整份重建;規則停用 → 恆 false(不讀檔);md 不存在(stat 失敗)→ 只以記錄判、不快取
+ *   規則(或格式)與快取不符 → 整份重建;規則停用 → 恆 false(不讀檔);md 不存在(stat 失敗)或一時讀不到 → 只以記錄判、不快取
  *
  * @param {String} file 輸入快取檔路徑
  * @param {Object|null} rule 輸入證據規則(提煉 domain 之 evidenceRule)
@@ -138,7 +146,13 @@ export function createNoTopCache(file, rule) {
             if (!st) return noteNoTopOf(note, null, rule)
             const e = notes[note.id]
             if (isarr(e) && e[0] === st.mtimeMs && e[1] === st.size && (e[3] === '' || e[3] === recKeyOf(note))) return e[2] === 1
-            const md = readMd(note.file)
+            let md
+            try {
+                md = readMdStrict(note.file)
+            }
+            catch {
+                return noteNoTopOf(note, null, rule)
+            }
             const flag = noteNoTopOf(note, md, rule)
             notes[note.id] = [st.mtimeMs, st.size, flag ? 1 : 0, isarr(md?.front?.caveats) ? '' : recKeyOf(note)]
             dirty = true

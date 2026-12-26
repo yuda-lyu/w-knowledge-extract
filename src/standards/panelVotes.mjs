@@ -19,7 +19,8 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { PANEL_WHY, PANEL_WHY_LABELS } from '../core/summarizePackage.mjs'
-import { textValueOf as str, oneline } from '../core/capturePackage.mjs'
+import { cutAtChar, textValueOf as str, oneline } from '../core/capturePackage.mjs'
+import { intakeLineOf } from '../core/textSafe.mjs'
 
 /** 本套件另有之未成立原因(摘要套件之 PANEL_WHY 以外):材料過大(單項已超過席位可容)、材料不可得 */
 export const EXTRACT_PANEL_WHY = Object.freeze({ OVERSIZE: 'oversize', NO_MATERIAL: 'no-material' })
@@ -61,7 +62,7 @@ export const NO_MATERIAL_TEXT = '（內容不可得）'
  */
 export function voteTextOf(d, o = {}) {
     const chars = Number.isInteger(o.chars) ? o.chars : 60
-    const reasonOf = (r) => (o.oneline === true ? oneline(r, chars) : str(r).slice(0, chars))
+    const reasonOf = (r) => (o.oneline === true ? oneline(r, chars) : cutAtChar(str(r), chars))
     const parts = (d?.votes || []).map((v) => {
         const cast = v.verdict && typeof v.verdict === 'object'
             ? `${v.verdict.verdict}${o.by === true && v.verdict.by?.length ? `[${v.verdict.by.join(',')}]` : ''}（${reasonOf(v.verdict.reason)}）`
@@ -83,7 +84,7 @@ export function voteTextOf(d, o = {}) {
  */
 export function verdictFieldsOf(raw) {
     if (!isobj(raw)) return null
-    return { verdict: str(raw.verdict).toLowerCase(), reason: String(raw.reason ?? '').replace(/\s+/g, ' ').trim() }
+    return { verdict: str(raw.verdict).toLowerCase(), reason: intakeLineOf(raw.reason) }
 }
 
 /**

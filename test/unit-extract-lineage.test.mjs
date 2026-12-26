@@ -6,21 +6,22 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import strTruncate from 'wsemi/src/strTruncate.mjs'
 import { memStore, readJsonlRows } from './tools/captureForTest.mjs'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
 import { programWriteProblems } from '../src/stores/coreProjection.mjs'
 import { conflictDisposedOf, es5ReopenOf, es5RowsOf, normalizeConflictDecl } from '../src/standards/conflictDisposition.mjs'
 import { relationContextRows } from '../src/workflow/relationContext.mjs'
-import { createContentCache } from '../src/stores/contentCache.mjs'
+import { bodyHashOf, createContentCache } from '../src/stores/contentCache.mjs'
 import { recheckItemsOf, pickRecheck, recheckDue, conflictGoneOf } from '../src/standards/recheck.mjs'
 import { EDGE_SEEN_FILE, IMPACT_LEDGER_FILE, edgeSnapshotOf, relationEventsOf, impactOfCore, applyImpact, impactLedgerRowsOf } from '../src/standards/relationImpact.mjs'
 import { IMPACT_RETRY_FILE } from '../src/stages/extractStage.mjs'
 // 關聯之件(撤邊、關聯帳、衝突事件帳、關聯 domain、刪除帳之檔名)一律經單一匯入點取自關聯套件(GEN-14):提煉讀關聯之產物,夾具以關聯之 API 造
 import { retireEdge, openRelateLedgers, appendConflictEvent, DELETION_FILES } from './tools/relateForTest.mjs'
-import { createRelateDomain, queueConflictCheck } from '../src/core/relatePackage.mjs'
+import { createRelateDomain, queueConflictCheck, RELATE_SECTION_TITLES } from '../src/core/relatePackage.mjs'
 import { previewRecheck } from '../src/ops/recheckOps.mjs'
 import { requestRebaseline } from '../src/stores/rebaseline.mjs'
-import { createExtractDomain, CONTENT_KEY_VERSION } from '../src/domain/extractDomain.mjs'
+import { createExtractDomain, CONTENT_KEY_VERSION, NOTE_SECTIONS } from '../src/domain/extractDomain.mjs'
 import { resolveExtractSettings } from '../src/core/extractSettings.mjs'
 import { writeMd, readMd } from '../src/core/summarizePackage.mjs'
 import { sha1 } from '../src/core/capturePackage.mjs'
@@ -29,7 +30,7 @@ import { applyDelta, commitBatch, coverageOf } from '../src/stores/coreDelta.mjs
 import { withdrawSources, unsupportedOf, liveSourcesOf, essenceLostOf, checkInvariants, findItem, RECHECK_SKIP_REASONS, citedNotesOf } from '../src/stores/coreState.mjs'
 import { stateDigest } from '../src/stores/stateDigest.mjs'
 import { pendingReviewOps } from '../src/workflow/verdicts.mjs'
-import { has, readState, ledgerOf, seedCore, ANN, batchOf, draftAll, scriptAi, noteRow, writeNote, mkEnvIn, runStage } from './tools/extractKit.mjs'
+import { has, readState, ledgerOf, seedCore, ANN, batchOf, draftAll, scriptAi, noteRow, writeNote, mkEnvIn, runStage, assertCutAtChar } from './tools/extractKit.mjs'
 
 let TMP = ''
 const AT = '2026-10-04T09:00:00+08:00'
@@ -202,7 +203,7 @@ describe('unit-extract-lineage', function() {
         assert.deepEqual(r.rejected, [], JSON.stringify(r.rejected))
         const made = r.state.claims.find((c) => c.origin === 'dispute')
         assert.equal(made.basis, '轉述')
-        const ev = makeEvidence({ levels: ['高', '中', '低'], basisCaps: { 轉述: -1, '*': 1 } })
+        const ev = makeEvidence({ levels: ['高', '中', '低'], basisCaps: { '轉述': -1, '*': 1 } })
         ev.apply(r.state, new Map([['c', { evidenceLevel: '高', claimType: '實證研究', docId: 'd1' }]]))
         assert.equal(made.evidence.level, '低', '轉述之封頂(最低)保留')
     })
@@ -233,6 +234,8 @@ describe('unit-extract-lineage', function() {
         assert.notEqual(key({ ...note, caveats: [] }, { front: { title: 'T', conflicts: [] }, body: body('知識甲') }), base, '品質疑慮')
         const long = 'x'.repeat(600)
         assert.equal(key(note, { front: { title: 'T', conflicts: [] }, body: body(`${long}甲`) }), key(note, { front: { title: 'T', conflicts: [] }, body: body(`${long}乙`) }), '截斷點之外不算')
+        const near = 'x'.repeat(300)
+        assert.notEqual(key(note, { front: { title: 'T', conflicts: [] }, body: body(`${near}甲`) }), key(note, { front: { title: 'T', conflicts: [] }, body: body(`${near}乙`) }), '截斷點之內者不論位置皆算(正規化只壓空白、不另截)')
         assert.equal(dom.noteDigest(note, null, {}).contentKey, null)
         assert.equal(dom.contentKeyVersion, CONTENT_KEY_VERSION)
     })
@@ -300,7 +303,7 @@ describe('unit-extract-lineage', function() {
         })
         assert.deepEqual(items.filter((x) => x.reason === 'changed').map((x) => x.id), ['a'])
         const conf = items.filter((x) => x.reason === 'conflict')
-        assert.deepEqual(conf.map((x) => [x.edgeId, x.id, x.anchor]), [['e1', 'p', 'b'], ['e2', 'c', 'a']], 'e-seen 已見、e3 夥伴讀不到、e4 不觸及');
+        assert.deepEqual(conf.map((x) => [x.edgeId, x.id, x.anchor]), [['e1', 'p', 'b'], ['e2', 'c', 'a']], 'e-seen 已見、e3 夥伴讀不到、e4 不觸及')
         const pr = pickRecheck(items, 2)
         assert.deepEqual(pr.ids, ['a', 'c'], 'changed 先、conflict 依邊時刻舊到新')
         assert.ok(recheckDue(items, { minConflict: 6, waitDays: 7, nowMs: Date.parse('2026-10-03') }), '有 changed 即到期')
@@ -413,7 +416,15 @@ describe('unit-extract-lineage', function() {
         const good = recs.find((r) => r.concept === '正常')
         const rev0 = readState(env, bad.id).rev
         const dom = createExtractDomain({})
-        env.domains.extract = { ...dom, evidence: { ...dom.evidence, apply: (s, m) => { dom.evidence.apply(s, m); if (s.concept === '故障') s.claims[0].text = '外掛改寫之文字' } } }
+        env.domains.extract = {
+            ...dom,
+            evidence: {
+                ...dom.evidence,
+                apply: (s, m) => {
+                    dom.evidence.apply(s, m); if (s.concept === '故障') s.claims[0].text = '外掛改寫之文字'
+                }
+            }
+        }
         // 正常核心之筆記標題改了 → 維護要重繪投影(證明同輪他核心照常落盤)
         const n = await env.stores.notes.get('g1')
         await env.stores.notes.patch('g1', { title: 'g1 新標題' })
@@ -464,7 +475,11 @@ describe('unit-extract-lineage', function() {
         writeNote(env.dirs, { id: 'd1' }, 'd1 改寫')
         await env.stores.notes.insertNew(['d4', 'd5', 'd6'].map((id) => noteRow(env.dirs, { id, concepts: ['波動'] })))
         let p0 = ''
-        await runStage(env, scriptAi({ draft: (p) => { p0 = p; return draftAll(p) } }))
+        await runStage(env, scriptAi({
+            draft: (p) => {
+                p0 = p; return draftAll(p)
+            }
+        }))
         assert.deepEqual(batchOf(p0).map((x) => x.title), ['d1', 'd4', 'd5'], '重審筆記先入批,其餘補滿')
         assert.match(p0, /N1（內容已更新）/)
     })
@@ -475,7 +490,11 @@ describe('unit-extract-lineage', function() {
         for (const id of ['m1', 'm2', 'm3']) writeNote(env.dirs, { id }, `${id} 改寫`)
         await env.stores.notes.insertNew(['m4', 'm5', 'm6'].map((id) => noteRow(env.dirs, { id, concepts: ['波動二'] })))
         let p0 = ''
-        await runStage(env, scriptAi({ draft: (p) => { p0 = p; return draftAll(p) } }))
+        await runStage(env, scriptAi({
+            draft: (p) => {
+                p0 = p; return draftAll(p)
+            }
+        }))
         assert.deepEqual(batchOf(p0).map((x) => x.title).sort(), ['m1', 'm2', 'm3'], '一批 3 篇皆為重審筆記')
         assert.equal(readState(env, (await coreOf(env)).id).consumed.filter((id) => ['m4', 'm5', 'm6'].includes(id)).length, 0, '新筆記本批未用')
     })
@@ -609,7 +628,11 @@ describe('unit-extract-lineage', function() {
         let p0 = ''
         const st0 = readState(env, rec.id)
         const cid = st0.claims.find((c) => c.sources.includes('i2')).id
-        const ai = scriptAi({ draft: (p) => { p0 = p; return { ops: [{ op: 'dispute_add', question: 'i2 之結論是否成立', sides: [{ position: '成立', claims: [cid] }, { position: '不成立', sources: ['N1'] }] }], skipped: [] } } })
+        const ai = scriptAi({
+            draft: (p) => {
+                p0 = p; return { ops: [{ op: 'dispute_add', question: 'i2 之結論是否成立', sides: [{ position: '成立', claims: [cid] }, { position: '不成立', sources: ['N1'] }] }], skipped: [] }
+            }
+        })
         const { report } = await runStage(env, ai)
         assert.equal(report.detail.recheckPasses, 1)
         assert.match(p0, /N1（新判衝突）：與核心已引之〈i2〉/)
@@ -632,7 +655,11 @@ describe('unit-extract-lineage', function() {
         await env.stores.relations.insertNew([{ id: 'e-old', from: 'other9', to: 'q2', type: '衝突或反例', reason: '結論相反', createdAt: '2026-10-01T00:00:00+08:00', updatedAt: '2026-10-01T00:00:00+08:00' }])
         let p0 = ''
         const cid = readState(env, rec.id).claims.find((c) => c.sources.includes('q2')).id
-        const ai = scriptAi({ draft: (p) => { p0 = p; return { ops: [{ op: 'dispute_add', question: 'q2 之結論是否成立', sides: [{ position: '成立', claims: [cid] }, { position: '不成立', sources: ['N1'] }] }], skipped: [] } } })
+        const ai = scriptAi({
+            draft: (p) => {
+                p0 = p; return { ops: [{ op: 'dispute_add', question: 'q2 之結論是否成立', sides: [{ position: '成立', claims: [cid] }, { position: '不成立', sources: ['N1'] }] }], skipped: [] }
+            }
+        })
         const { report } = await runStage(env, ai)
         assert.equal(report.detail.recheckPasses, 1, '舊名之衝突邊照樣排重審')
         assert.match(p0, /- R1 N1 ↔ 〈q2〉（核心已引）〔衝突；衝突〕：結論相反/, '脈絡以現名呈現')
@@ -641,7 +668,7 @@ describe('unit-extract-lineage', function() {
 
     // ─── 衝突之去向(檢定標準 ES5) ───
 
-    it('ES5 衝突去向(純判定):兩端分屬爭議兩方／取代／本版加條件且兩端皆為出處／一端離題 → 已處置;其餘未處置;宣告正規化只收 R 編號與清單內之去向', () => {
+    it('ES5 衝突去向(純判定):兩端分屬爭議兩方／取代／本版加條件且兩端皆為出處／一端離題 → 已處置;其餘未處置;宣告正規化只收 R 編號與清單內之去向(理由 300 字,不切斷代理對)', async () => {
         const s = seedState() // C1 只引 a(爭議 side 0 引 C1)、爭議 side 1 出處 c(轉述)
         assert.equal(conflictDisposedOf(s, ['a', 'c']), 'dispute', '爭議兩方:a(經所引主張)與 c(方層出處)')
         assert.equal(conflictDisposedOf(s, ['c', 'a']), 'dispute', '無向')
@@ -653,6 +680,7 @@ describe('unit-extract-lineage', function() {
         assert.equal(conflictDisposedOf(rev, ['a', 'b'], { version: rev.version + 1 }), '', '非本版修改者不算')
         assert.equal(conflictDisposedOf(s, ['a', 'b'], { offtopic: new Set(['b']) }), 'offtopic')
         assert.deepEqual(normalizeConflictDecl([{ edge: 'r1', disposition: '非對立', reason: '回答不同問題' }, { edge: 'X', disposition: '立爭議' }, { edge: 'R2', disposition: '不知道' }, null]), [{ edge: 'R1', disposition: '非對立', reason: '回答不同問題' }])
+        await assertCutAtChar('宣告之理由', (reason) => normalizeConflictDecl([{ edge: 'R1', disposition: '立爭議', reason }])[0].reason, 300)
         // R 編號只給兩端皆可引之衝突列
         const rows = relationContextRows([
             { id: 'e1', from: 'a', to: 'b', type: '衝突或反例', reason: '相反', updatedAt: '2026-10-02' },
@@ -777,7 +805,11 @@ describe('unit-extract-lineage', function() {
         let p0 = ''
         const dId = st1.disputes[0].id
         // 只有立場文字之方(side 1)轉為主張:種類取 kinds[1](預設首項 principle 須跨篇,該方只有單篇出處 → rule)、標注取 annotations[1](ES4)
-        const ai3 = scriptAi({ draft: (p) => { p0 = p; return { ops: [{ op: 'dispute_dissolve', id: dId, reason: '兩方已回答同一問題且結論一致，可同時成立', kinds: [null, 'rule'], annotations: [null, ANN] }], skipped: [{ note: 'N1', reason: '非對立' }] } } })
+        const ai3 = scriptAi({
+            draft: (p) => {
+                p0 = p; return { ops: [{ op: 'dispute_dissolve', id: dId, reason: '兩方已回答同一問題且結論一致，可同時成立', kinds: [null, 'rule'], annotations: [null, ANN] }], skipped: [{ note: 'N1', reason: '非對立' }] }
+            }
+        })
         const { report } = await runStage(env, ai3)
         assert.equal(report.detail.recheckConflictGone, 1, JSON.stringify(report.detail))
         assert.match(p0, /N1（衝突已撤銷）：與核心已引之〈j2〉之衝突關係已由關聯段重評撤銷（理由：新內容與 j2 之結論已一致）/)
@@ -1136,7 +1168,11 @@ describe('unit-extract-lineage', function() {
         await env.stores.relations.insertNew([ep])
         const cid = readState(env, rec.id).claims.find((c) => c.sources.includes('m2')).id
         let p2 = ''
-        const ai2 = scriptAi({ draft: (p) => { p2 = p; return { ops: [{ op: 'confirm', id: cid, sources: ['N1'] }], skipped: [] } } })
+        const ai2 = scriptAi({
+            draft: (p) => {
+                p2 = p; return { ops: [{ op: 'confirm', id: cid, sources: ['N1'] }], skipped: [] }
+            }
+        })
         const r2 = await runStage(env, ai2)
         assert.deepEqual([r2.report.detail.impactEvents, r2.report.detail.impactCandidates, r2.report.detail.recheckPasses, r2.report.detail.partnersCovered, r2.report.detail.partnersUsed], [1, 1, 1, 1, 1], JSON.stringify(r2.report.detail))
         assert.match(p2, new RegExp(`- N1（新關聯）：此篇未曾入本核心，因與核心已引之〈m2〉（〔${cid}〕之出處）新判「延伸深化」關係而呈現（理由：pp 延伸 m2 之方法）。`))
@@ -1147,7 +1183,11 @@ describe('unit-extract-lineage', function() {
         // 關聯段撤銷該邊(稽核在先)→ 經此邊入批而被引用之 pp 重審
         await retireEdge({ relations: env.stores.relations, ledgers: openRelateLedgers(env.dirs.state), stateDir: env.dirs.state }, ep, { reason: 'reeval-retire', at: AT, detail: '題材撞名' })
         let p3 = ''
-        const ai3 = scriptAi({ draft: (p) => { p3 = p; return { ops: [], skipped: [{ note: 'N1', reason: '重審無須變更' }] } } })
+        const ai3 = scriptAi({
+            draft: (p) => {
+                p3 = p; return { ops: [], skipped: [{ note: 'N1', reason: '重審無須變更' }] }
+            }
+        })
         const r3 = await runStage(env, ai3)
         assert.deepEqual([r3.report.detail.impactEvents, r3.report.detail.impactRecheck, r3.report.detail.recheckPasses, r3.report.detail.notesRechecked], [1, 1, 1, 1], JSON.stringify(r3.report.detail))
         assert.match(p3, new RegExp(`- N1（關聯已變更）：此篇當初經與核心已引之〈m2〉之關聯入批，該關聯已由關聯段撤銷（撤銷理由：題材撞名）；本核心引用它之條目 〔${cid}〕。`))
@@ -1188,5 +1228,247 @@ describe('unit-extract-lineage', function() {
         await runStage(off, scriptAi({ draft: draftAll }))
         assert.ok(!fs.existsSync(`${off.dirs.state}/${EDGE_SEEN_FILE}`))
         assert.equal(readState(off, (await coreOf(off)).id).partners, undefined)
+    })
+
+    describe('章節取法換版:各種筆記寫法之模型所見文字、內容鍵與正文雜湊(EXT-14)', function() {
+
+        /** 換版前之內容鍵版本(舊紀錄之 seen[].v) */
+        const OLD_VERSION = 'efd341507b08'
+
+        // 【舊式】換版前之切章(摘要套件 1.0.96 之讀法;凍結,只供造出舊紀錄與對照模型原本所見之文字)
+        const NON_CONTENT = ['來源', RELATE_SECTION_TITLES.relations, RELATE_SECTION_TITLES.conflicts]
+        const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
+        const oldSectionOf = (src, title) => {
+            const m = new RegExp(`(^|\\n)## ${title}[ \\t]*\\r?(?:\\n|$)`).exec(src)
+            if (!m) return null
+            const start = m.index + (m[1] ? 1 : 0)
+            const nx = src.slice(start + 3).search(/\n## /)
+            const end = nx < 0 ? src.length : start + 3 + nx
+            return { start, end, text: src.slice(start, end) }
+        }
+        const oldDrop = (src, title) => {
+            const sec = oldSectionOf(src, title)
+            return sec ? [src.slice(0, sec.start).trimEnd(), src.slice(sec.end).replace(/^\n+/, '').trimEnd()].filter(Boolean).join('\n\n') : src.trimEnd()
+        }
+        const oldMaterial = (src) => {
+            const sec = oldSectionOf(src, '來源')
+            const m = /^(?:-\s*)?原文標題：(.*)$/m.exec(sec ? sec.text.replace(/^## [^\n]*\n?/, '').trim() : '')
+            const content = src.split(/\n(?=## )/).filter((p) => !NON_CONTENT.some((h) => p === `## ${h}` || p.startsWith(`## ${h}\n`) || p.startsWith(`## ${h} `)))
+            return `${m ? m[1].trim() : ''}\n${content.join('\n')}`
+        }
+        /** 舊式之一篇:{ text:模型所見文字(不含表頭三行), k:內容鍵雜湊, h:正文雜湊 } */
+        const oldOf = (raw) => {
+            const src = String(raw).replace(/\r\n?/g, '\n')
+            const body = oldDrop(src, RELATE_SECTION_TITLES.relations)
+            const secs = NOTE_SECTIONS.map(([title, max]) => {
+                const sec = oldSectionOf(body, title)
+                const text = sec ? sec.text.replace(/^## [^\n]*\n/, '').trim() : ''
+                return { title, text: text && strTruncate(text, max) }
+            }).filter((x) => x.text)
+            const key = secs.length
+                ? secs.filter((x) => x.title !== RELATE_SECTION_TITLES.conflicts).map((x) => `【${x.title}】${norm(x.text)}`).join('')
+                : norm(strTruncate(oldDrop(body, RELATE_SECTION_TITLES.conflicts).trim(), 1800))
+            return {
+                text: secs.length ? secs.map((x) => `【${x.title}】\n${x.text}`).join('\n') : strTruncate(body.trim(), 1800),
+                k: sha1(`樣本期 ｜｜發布｜${key}`),
+                h: sha1(norm(oldMaterial(src))),
+            }
+        }
+
+        // 【題材】各章之一般寫法與標題列之各種寫法
+        const SUM = '## 一句話重點\n\n重點之文'
+        const KEY = '## 核心知識\n\n- 知識一'
+        const PC = '## 利弊與取捨\n\n- 利弊一'
+        const SRC = '## 來源\n\n- 原文標題：甲之原題'
+        const REL = '## 關聯\n\n- [互補搭配] → [[e]] E：搭配之由'
+        const CONF = '## ⚠ 衝突與反例\n\n- 與 [[c]] C：相反之由'
+        const CONF_TEXT = '【⚠ 衝突與反例】\n- 與 [[c]] C：相反之由'
+        const F = '```'
+        const FREE = '## 自訂章\n\n自訂之文'
+        const H1 = '# 附錄\n\n附錄之文'
+        const doc = (...parts) => ['# 題', ...parts].join('\n\n')
+        /** 於一章之末加上程式碼區塊(區塊內首列為 line) */
+        const fenced = (sec, line) => `${sec}\n\n${F}md\n${line}\n區塊內之文\n${F}`
+        /** 於一章之末加上一段未關閉／已關閉之程式碼區塊 */
+        const openFence = (sec) => `${sec}\n\n${F}js\nfoo()`
+        const shutFence = (sec) => `${sec}\n\n${F}js\nbar()\n${F}`
+        /** 換一章之標題列 */
+        const retitle = (sec, line) => sec.replace(/^[^\n]*/, line)
+        const INDENT = { 縮排一格: (t) => ` ## ${t}`, 縮排三格: (t) => `   ## ${t}`, Tab: (t) => `##\t${t}` }
+        const CLOSED = { '結尾 ##': (t) => `## ${t} ##` }
+        const SPACES = { 多空白: (t) => `##  ${t}` }
+        const WIDE = { ...SPACES, 文字前全形空格: (t) => `## \u{3000}${t}`, 尾端全形空格: (t) => `## ${t}\u{3000}` }
+        const TAIL_TAB = { '尾端 Tab': (t) => `## ${t}\t` }
+
+        /**
+         * 【表】每筆 { name, key, body, has, no, keep, md }:key、body＝內容鍵與正文雜湊較舊式同(true)或變(false);
+         *   has＝改後才送出之文字(keep 者改前已送出),no＝改後不再送出之文字;兩者皆無＝模型所見文字不變
+         */
+        const CASES = []
+        const add = (key, body, spec, forms) => Object.entries(forms).forEach(([name, md]) => CASES.push({ key, body, has: [], no: [], keep: false, ...spec, name, md }))
+        /** 一章之標題各種寫法各一筆 */
+        const each = (label, set, make) => Object.fromEntries(Object.entries(set).map(([k, f]) => [`${label}:${k}`, make(f)]))
+        const SAME = true
+        const DIFF = false
+
+        // ── 內容鍵與正文雜湊皆同 ──
+        add(SAME, SAME, {}, {
+            '一般': doc(SUM, KEY, PC, SRC),
+            '含關聯、衝突章': doc(SUM, KEY, PC, SRC, REL, CONF),
+            'CRLF': doc(SUM, KEY, PC, SRC, REL, CONF).replace(/\n/g, '\r\n'),
+            '圍欄未關閉而其後無其他圍欄': doc(SUM, openFence(KEY), PC, SRC, REL, CONF),
+            '中間有空章(其後有空行)': doc(SUM, '## 核心知識', PC, SRC),
+            '內容章內有一級標題': doc(SUM, `${KEY}\n\n${H1}`, PC, SRC),
+            '標題列尾端有半形空格': doc(SUM, retitle(KEY, '## 核心知識  '), PC, SRC),
+            ...each('關聯章', { ...INDENT, ...CLOSED }, (f) => doc(SUM, KEY, PC, SRC, retitle(REL, f('關聯')), CONF)),
+        })
+        add(SAME, SAME, { no: ['【⚠ 衝突與反例】'] }, {
+            '來源章:圍欄未關閉而衝突章另有圍欄': doc(SUM, KEY, PC, openFence(SRC), REL, shutFence(CONF)),
+            '關聯章:圍欄未關閉而衝突章另有圍欄': doc(SUM, KEY, PC, SRC, openFence(REL), shutFence(CONF)),
+            '衝突章:為末章且無內文': doc(SUM, KEY, PC, SRC, REL, '## ⚠ 衝突與反例'),
+        })
+        add(SAME, SAME, { has: ['相反之由'], no: ['區塊內之文'] }, { '關聯章:程式碼區塊內有衝突章之標題': doc(SUM, KEY, PC, SRC, fenced(REL, '## ⚠ 衝突與反例'), CONF) })
+        add(SAME, SAME, { has: [CONF_TEXT] }, each('衝突章', { ...INDENT, ...CLOSED }, (f) => doc(SUM, KEY, PC, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+        add(SAME, SAME, { has: ['區塊內之文'] }, { '衝突章:程式碼區塊內有「## 關聯」列': doc(SUM, KEY, PC, SRC, REL, fenced(CONF, '## 關聯')) })
+        add(SAME, SAME, { has: [CONF_TEXT] }, each('自訂版型之衝突章', INDENT, (f) => doc(FREE, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+
+        // ── 內容鍵變、正文雜湊同 ──
+        add(DIFF, SAME, { no: ['【利弊與取捨】', '## 利弊與取捨'] }, {
+            '內容章:無內文且為末章': `${doc(SUM, KEY)}\n\n## 利弊與取捨\n`,
+            '內容章:無內文而緊接下一個標題': doc(SUM, KEY, `## 利弊與取捨\n${SRC}`),
+        })
+        add(DIFF, SAME, { has: ['區塊內之文', '區塊後之文'] }, { '內容章:程式碼區塊內有 ## 列': doc(SUM, `${fenced(KEY, '## 範例')}\n\n區塊後之文`, PC, SRC) })
+        add(DIFF, SAME, { has: ['【利弊與取捨】\n- 利弊一'] }, each('內容章', { ...INDENT, ...WIDE, ...CLOSED }, (f) => doc(SUM, KEY, retitle(PC, f('利弊與取捨')), SRC)))
+        add(DIFF, SAME, { no: ['小章之文'] }, {
+            ...each('內容章內之品質章', INDENT, (f) => doc(SUM, `${KEY}\n\n${f('品質與證據標注')}\n\n小章之文`, PC, SRC)),
+            ...each('內容章內之未知章名', INDENT, (f) => doc(SUM, `${KEY}\n\n${f('小章')}\n\n小章之文`, PC, SRC)),
+            內容章內之空標題: doc(SUM, `${KEY}\n\n##\n\n小章之文`, PC, SRC),
+        })
+        add(DIFF, SAME, { no: ['【利弊與取捨】'] }, { '內容章:圍欄未關閉而其後之內容章另有圍欄': doc(SUM, openFence(KEY), PC, shutFence('## 方法與步驟'), SRC) })
+        add(DIFF, SAME, { no: ['搭配之由'] }, each('自訂版型之關聯章', { ...INDENT, ...CLOSED }, (f) => doc(FREE, SRC, retitle(REL, f('關聯')))))
+        // 只辨識得投影章者(自訂版型):送出之整份正文為去掉投影章者,投影章另以【章名】附後;內容鍵只取去掉投影章之正文——
+        //   舊式把該章計入者變;縮排者之舊式讀法把該章併入關聯章一起剔除,故鍵同
+        add(DIFF, SAME, { has: [CONF_TEXT] }, each('自訂版型之衝突章', CLOSED, (f) => doc(FREE, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+        // 標準寫法:舊式只送出衝突章而不見正文(內容鍵亦不含正文)
+        add(DIFF, SAME, { has: ['自訂之文'] }, { '自訂版型之衝突章:標準寫法': doc(FREE, SRC, REL, CONF) })
+
+        // ── 內容鍵同、正文雜湊變 ──
+        add(SAME, DIFF, {}, {
+            ...each('來源章', { ...WIDE, ...CLOSED, ...TAIL_TAB }, (f) => doc(SUM, KEY, PC, retitle(SRC, f('來源')), REL, CONF)),
+            '來源章:其後有一級標題段': doc(SUM, KEY, PC, SRC, H1, REL, CONF),
+            '來源章:章內有空標題': doc(SUM, KEY, PC, `${SRC}\n\n##\n\n空標題之文`, REL, CONF),
+            ...each('來源章內之未知章名', INDENT, (f) => doc(SUM, KEY, PC, `${SRC}\n\n${f('小章')}\n\n小章之文`, REL, CONF)),
+            '來源章:程式碼區塊內有 ## 列': doc(SUM, KEY, PC, fenced(SRC, '## 範例'), REL, CONF),
+            ...each('關聯章', { ...WIDE, ...TAIL_TAB }, (f) => doc(SUM, KEY, PC, SRC, retitle(REL, f('關聯')), CONF)),
+            '關聯章:其後有一級標題段': doc(SUM, KEY, PC, SRC, REL, H1, CONF),
+            '關聯章:章內有空標題': doc(SUM, KEY, PC, SRC, `${REL}\n\n##\n\n空標題之文`, CONF),
+            ...each('關聯章內之未知章名', INDENT, (f) => doc(SUM, KEY, PC, SRC, `${REL}\n\n${f('小章')}\n\n小章之文`, CONF)),
+            '關聯章:程式碼區塊內有 ## 列': doc(SUM, KEY, PC, SRC, fenced(REL, '## 範例'), CONF),
+            // 尾端 Tab 之衝突章:舊式亦送出(只有正文雜湊變)
+            ...each('衝突章', TAIL_TAB, (f) => doc(SUM, KEY, PC, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))),
+        })
+        add(SAME, DIFF, { has: [CONF_TEXT] }, each('衝突章', WIDE, (f) => doc(SUM, KEY, PC, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+        add(SAME, DIFF, { has: ['相反之由'], keep: true, no: ['附錄之文'] }, { '衝突章:其後有一級標題段': doc(SUM, KEY, PC, SRC, REL, CONF, H1) })
+        add(SAME, DIFF, { has: ['相反之由'], keep: true, no: ['小章之文'] }, {
+            '衝突章:章內有空標題': doc(SUM, KEY, PC, SRC, REL, `${CONF}\n\n##\n\n小章之文`),
+            ...each('衝突章內之未知章名', INDENT, (f) => doc(SUM, KEY, PC, SRC, REL, `${CONF}\n\n${f('小章')}\n\n小章之文`)),
+        })
+        add(SAME, DIFF, { has: ['區塊內之文'] }, { '衝突章:程式碼區塊內有 ## 列': doc(SUM, KEY, PC, SRC, REL, fenced(CONF, '## 範例')) })
+
+        // ── 兩者皆變 ──
+        for (const [n, i] of [['來源', 0], ['關聯', 1], ['衝突', 2]]) {
+            add(DIFF, DIFF, { no: ['【利弊與取捨】'] }, { [`內容章:圍欄未關閉而其後之${n}章另有圍欄`]: doc(SUM, openFence(KEY), PC, ...[SRC, REL, CONF].map((x, k) => (k === i ? shutFence(x) : x))) })
+        }
+        add(DIFF, DIFF, { no: ['甲之原題'] }, each('來源章', INDENT, (f) => doc(SUM, KEY, PC, retitle(SRC, f('來源')), REL, CONF)))
+        for (const t of NON_CONTENT) add(DIFF, DIFF, { has: [`## ${t}\n區塊內之文`] }, { [`內容章:程式碼區塊內有「## ${t}」列`]: doc(SUM, fenced(KEY, `## ${t}`), PC, SRC, REL) })
+        add(DIFF, DIFF, { has: ['附錄之文'] }, {
+            '無來源章:關聯章後有一級標題段': doc(SUM, KEY, PC, REL, H1),
+            '自訂版型:關聯章後有一級標題段': doc(FREE, SRC, REL, H1),
+        })
+        add(DIFF, DIFF, { no: ['搭配之由'] }, {
+            ...each('無來源章:緊接內容章之關聯章', INDENT, (f) => doc(SUM, KEY, PC, retitle(REL, f('關聯')))),
+            ...each('自訂版型之關聯章', SPACES, (f) => doc(FREE, SRC, retitle(REL, f('關聯')))),
+        })
+        add(DIFF, DIFF, { has: [CONF_TEXT] }, each('無來源章:緊接內容章之衝突章', INDENT, (f) => doc(SUM, KEY, PC, retitle(CONF, f('⚠ 衝突與反例')))))
+        add(DIFF, DIFF, { has: ['空標題之文'] }, { '自訂版型:關聯章內有空標題': doc(FREE, SRC, `${REL}\n\n##\n\n空標題之文`) })
+        // 舊式以區塊內之 ## 列為下一章之起點而把其後之文送出;改後區塊屬關聯章(投影),不送出
+        add(DIFF, DIFF, { no: ['區塊內之文'] }, { '自訂版型:關聯章之程式碼區塊內有 ## 列': doc(FREE, SRC, fenced(REL, '## 範例')) })
+        add(DIFF, DIFF, { has: [CONF_TEXT] }, each('自訂版型之衝突章', WIDE, (f) => doc(FREE, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+        add(DIFF, DIFF, { has: ['自訂之文'] }, each('自訂版型之衝突章', TAIL_TAB, (f) => doc(FREE, SRC, REL, retitle(CONF, f('⚠ 衝突與反例')))))
+
+        it('預設設定之內容鍵版本', () => {
+            // 版本＝章節設定＋正規化規則＋切章取法之雜湊(CONTENT_KEY_VERSION):切章取法改變即換版
+            assert.equal(CONTENT_KEY_VERSION, '0937bff5f34f')
+            assert.notEqual(CONTENT_KEY_VERSION, OLD_VERSION)
+        })
+
+        it('前提:案例名相異;四類(內容鍵 × 正文雜湊)皆有案例', () => {
+            assert.equal(new Set(CASES.map((c) => c.name)).size, CASES.length)
+            assert.deepEqual([[SAME, SAME], [DIFF, SAME], [SAME, DIFF], [DIFF, DIFF]].map(([k, b]) => CASES.filter((c) => c.key === k && c.body === b).length), [23, 24, 31, 24])
+        })
+
+        const D = createExtractDomain({})
+        for (const c of CASES) {
+            it(`${c.name}:內容鍵${c.key ? '同' : '變'}、正文雜湊${c.body ? '同' : '變'}、模型所見文字${c.has.length || c.no.length ? '改變' : '不變'}`, () => {
+                const old = oldOf(c.md)
+                const d = D.noteDigest({}, { front: {}, body: c.md }, { code: 'N1' })
+                const text = d.text.split('\n').slice(3).join('\n')
+                if (!c.has.length && !c.no.length) assert.equal(text, old.text)
+                for (const x of c.has) assert.ok(text.includes(x) && (c.keep || !old.text.includes(x)), `改後送出「${x}」\n改前:${old.text}\n改後:${text}`)
+                for (const x of c.no) assert.ok(!text.includes(x) && old.text.includes(x), `改後不送出「${x}」\n改前:${old.text}\n改後:${text}`)
+                assert.deepEqual([sha1(d.contentKey) === old.k, bodyHashOf({ body: c.md }) === old.h], [c.key, c.body])
+            })
+        }
+
+        /**
+         * 建一個核心,其出處即各案之筆記;再把各篇之基準改成舊紀錄(舊版本標記、舊式之內容鍵與正文雜湊)
+         *
+         * @param {String} concept 輸入概念名
+         * @param {Array} cases 輸入案例
+         * @returns {Promise<Object>} 回傳 { env, rec, ids }
+         */
+        async function seedOld(concept, cases) {
+            // 以單一漢字區別:用數字者「1」為「10」之子字串,起草替身之主張(取自標題)會被判為近似重複而拒收
+            const ids = cases.map((_, i) => `${concept}${String.fromCodePoint(0x5000 + i)}`)
+            const env = mkEnv(ids.map((id) => ({ id, concepts: [concept] })), { extract: { notesPerConcept: 200, recheck: { guard: 200 } } })
+            cases.forEach((c, i) => writeMd(`${env.dirs.notes}/${ids[i]}.md`, { title: ids[i], conflicts: [], published: '' }, c.md))
+            await runStage(env, scriptAi({ draft: draftAll }))
+            const rec = await coreOf(env)
+            const st = readState(env, rec.id)
+            assert.deepEqual(Object.keys(st.seen).sort(), [...ids].sort(), '前提:一批消化全部筆記')
+            for (const id of ids) {
+                const old = oldOf(readMd(`${env.dirs.notes}/${id}.md`).body)
+                st.seen[id] = { v: OLD_VERSION, k: old.k, h: old.h }
+            }
+            fs.writeFileSync(`${env.dirs.coreState}/${rec.id}.state.json`, JSON.stringify(st), 'utf8')
+            return { env, rec, ids }
+        }
+
+        it('舊紀錄之正文雜湊相同者:靜默換版——不重審、不呼叫 AI,基準換為新版之值;次輪不變', async () => {
+            const cases = CASES.filter((c) => c.body)
+            const { env, rec, ids } = await seedOld('舊錄甲', cases)
+            for (const round of [1, 2]) {
+                const ai = scriptAi({ draft: draftAll })
+                const { report } = await runStage(env, ai)
+                assert.deepEqual([report.detail.versionChanged, report.detail.unverifiable, report.detail.recheckChanged, ai.calls.length], [0, 0, 0, 0], `第 ${round} 輪`)
+                const st = readState(env, rec.id)
+                assert.deepEqual(ids.filter((id) => st.seen[id].v !== CONTENT_KEY_VERSION || !st.seen[id].k), [])
+            }
+        })
+
+        it('舊紀錄之正文雜湊不同者:逐篇記為內容變更,引用之核心重審一次;次輪不再重審', async () => {
+            const cases = CASES.filter((c) => !c.body)
+            const { env, rec, ids } = await seedOld('舊錄乙', cases)
+            const ai = scriptAi({ draft: draftAll })
+            const { report } = await runStage(env, ai)
+            assert.deepEqual([report.detail.versionChanged, report.detail.recheckChanged, report.detail.recheckPasses], [ids.length, ids.length, 1])
+            const draft = ai.calls.find((c) => /（內容已更新）/.test(c.prompt))
+            assert.equal((draft.prompt.match(/（內容已更新）：本核心引用它之條目/g) || []).length, ids.length, '重審批列出全部變更之筆記')
+            const st = readState(env, rec.id)
+            assert.deepEqual(ids.filter((id) => st.seen[id].v !== CONTENT_KEY_VERSION || !st.seen[id].k), [])
+            const ai2 = scriptAi({ draft: draftAll })
+            const r2 = await runStage(env, ai2)
+            assert.deepEqual([r2.report.detail.versionChanged, r2.report.detail.recheckChanged, ai2.calls.length], [0, 0, 0])
+        })
     })
 })

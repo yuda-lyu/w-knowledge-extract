@@ -15,14 +15,14 @@
 export {
     // ── ① 核心件:管線秩序、時間預算、判定形狀與符合度掃描之累計器／總覽之形狀／計數摘要(各工作同一份)、正體(非本篇文字之片段、比對用之簡繁折疊)、
     //   語言設定(字形政策、輸出語言稱呼)、文字與概念鍵、筆記之概念標籤(主標籤之定義)與欄位(出處文件、提煉標記之欄名)、小工具(含值之字串化、
-    //   文字清單、去重、JSON 深複本、表格儲存格之跳脫、命令列之直接執行判定)、鎖 ──
+    //   文字清單、去重、JSON 深複本、不切斷代理對之截字、命令列之直接執行判定)、鎖 ──
     defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport,
     budgetOf,
     STATUS, result, createStandardsTally, standardsScanOf, standardsCountsOf,
     withoutForeignSpans, cnToTw,
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
     sha1, normalizeConcept, noteConceptsOf, noteDocIdOf, noteCreatedMsOf, NOTE_FIELDS, slugify,
-    oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, mdCell, isDirectRun, canonOf,
+    oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, cutAtChar, isDirectRun, canonOf,
     acquireLock,
     // ── ② 設定合併規則、席位之形狀與席位表、AI 調度層之設定段之 schema(預設取摘要套件之 ai 段)、不認得之鍵之問題、詞彙(抓取共用之鍵;
     //   詞彙表解析之共用件——頭之政策、子集、guide 之合併)──
@@ -55,5 +55,5 @@ export {
     // ── ⑧ 日誌契約:核心件(總組裝共用件之每輪序列、AI 調度層之事件、本機網路判斷)所發之字樣(本套件之契約以之組成)──
     CORE_LOG_KNOWN, CORE_LOG_MUST_SEE,
     // ── ⑨ 產出鏈共用件(跨套件之產出鏈規格 §5):產出者之組出(檢核與鍵序一份)、套件版、提示詞指紋之輪次快取 ──
-    makeProduced, pkgIdOf, createPromptFpCache,
+    makeProduced, pkgIdOf, createPromptFpCache
 } from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'

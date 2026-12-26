@@ -175,5 +175,22 @@
 - **`coreVersionsByProvenance(stores, { dirs, stamp?, stage?, provider?, seat?, since?, until? }) → [{ concept, version, produced }]`**（`ops/coreVersionsByProvenance.mjs`；純讀）：逐核心讀狀態檔之 changelog，取 `produced` 合於條件者；條件皆「且」；多步者之 `provider`／`seat` 比對 steps，**兩者並給時須同一步**；單一形（如回退之 null／null）比對頂層；`since`／`until` 比對 `produced.at`（含界；帶時差之時刻字串、毫秒數、`Date`）；無 `produced` 之舊記錄不出現；被回退而封存之版本不在現行狀態故不出現。`opt` 只收一般物件（承自原型之條件不入未知鍵之檢查，誤拼時會放寬成全部）。選件之後之重處理或撤出走既有路徑（重審、`regenCore`、`rollbackCore`）。
   - **條件給了而無效即拋，不改用預設，且先於讀集合**：未知之鍵（可用鍵 `OPT_KEYS`，含 `dirs`；經抓取套件之 `checkKeys`）、`stamp`／`stage`／`provider` 非字串或 null、`seat` 非有限數字、字串或 null、時刻不合、`since` 晚於 `until`。為何：丟掉一個條件會放寬成全部有產出鏈之版本，而選件之後接的是撤出。各條件只讀一次（驗的值即比對的值）；訊息不回顯值。
   - 盤點：`git grep -nE "= condOf\(opt\.|sinceIn|untilIn|OPT_KEYS" -- src/ops/coreVersionsByProvenance.mjs` → 等值條件四個各一次、時刻條件二個自同一次解構、鍵清單一份；新增條件須同時入 `OPT_KEYS`、檢核與 README §13。
-- 刻意之差與限制：①回退只能回到 `.prev` 之版本（實務上緊接於升版之後成立；其後若有只落帳之寫入即無從回退）——要回任意版須另有逐版快照（每次升版前存一份；本輪未做，見 state 已知缺口）；②回退不清失敗帳與影響留待（退避只影響排序）；③回退後 `.prev` 為被回退之版本（其版本高於現版，故 `rollbackCore` 不能「重做」——拒收 `to-version-not-lower`；被回退之版本以封存複本人工取回）；④`rollbackCore` 列入 `EXTRACT_UNGATED_WRITE_ENTRIES`（`kind:'undo'`）。
-- 測試：`unit-extract-rollback`（B1 成功：version、狀態內容、changelog 之 rollback 筆與 produced、封存複本、md 逐位元組同 v1、記錄、待判只結案該核心、手改不誤報、選件選得出 rollback、回退後下一輪重處理；B2 七個拒收碼＋鎖＋無 .prev，皆不改任何東西〔指紋比對〕；B3 預演不寫、輸入檢核）；`unit-extract-provenance` P4（選件之各條件、且、同一步、含界、不可解析拋、輸入檢核、未知之鍵、型別、起晚於迄、只讀一次、先於讀集合、純讀、舊記錄不出現）；`unit-extract-registry`（寫入站點之反向盤點含 `rollbackCore`）。
+- **寫入前備妥、寫入後可續作**：`rollbackCore` 之材料（筆記全表、推定判定、試渲染一次）於任何寫入前讀畢，讀不到或版型拋錯即拋，什麼都沒改；寫入順序＝封存複本 → 投影未完成之標記（dirty）→ 狀態 → 投影 → 結案待判。標記或狀態未寫入者撤回本次所立之標記與複本（原有之標記保留；撤不掉者寫明於訊息、不拋）。狀態已寫而其後中斷者，**重跑同一指令即續作**：現版末筆 changelog 為 rollback，且標記仍在或仍有登錄時刻不晚於該次回退之待判 → 只補投影與結案，不再封存、不再寫沿革、`archived` 為空；未重跑者由管線下一輪之 dirty 補做接續投影。預演（`dryRun`）不讀時鐘。
+- **寫入次序：正本先、`.prev` 後**（`coreStore.save`）：正本寫入失敗者磁碟內容不變；正本已寫即為已提交，其後 `.prev` 寫入失敗者只回報（`提煉維護失敗[…]`；`rollbackCore` 寫於 `messages`）並續行，`.prev` 維持更早之一份。為何：先寫 `.prev` 者，正本改名失敗時兩份皆為現版，唯一之舊版即失。依賴原次序（先 `.prev`）之處與現行行為：
+
+  | 依賴處 | 原先依賴什麼 | 現行行為 |
+  |---|---|---|
+  | `coreStore.load` 之 `recovered`（壞檔或缺檔而由上一版讀出） | 正本寫到一半時 `.prev` 已是現版 | 正本為同夾改名之原子寫，不會寫到一半；正本中途失敗時仍是原內容，`.prev` 是更早一版，兩者皆可讀 |
+  | 還原之告警「落後一次寫入」 | `.prev` 恆為正本之前一次寫入 | `.prev` 曾寫入失敗者可能落後兩次以上；還原之作法相同（高水位取投影之值，該期間之筆記重新待提煉） |
+  | `rollbackCore` 之來源與未給 `toVersion` 之目標 | 同上 | 一律以 `.prev` 實際之版本為準（回傳之 `toVersion` 即該版本）；指定之版本與 `.prev` 不同者照舊拒絕 |
+  | `rollbackCore` 寫回本身 | 先把被回退之版本寫進 `.prev`，再寫正本 | 先寫正本：失敗時 `.prev` 仍是所要回到之版本，重跑同一指令即可；正本已寫而 `.prev` 未寫者，被回退之版本仍有封存複本 |
+  | 寫入前之版本比對（CAS） | 與次序無關 | 所要存成 `.prev` 之內容於寫正本前已讀入記憶體，不於正本改寫後再讀 |
+  | `repairCore`（壞檔隔離後以上一版落盤） | 隔離後正本不在，`save` 不寫 `.prev` | 不變：`.prev` 仍是還原來源，寫入失敗者下輪再還原一次 |
+  | 分身併入、重練之封存（`archiveAs`） | 正本先移、`.prev` 後移；其間 `load` 會由 `.prev` 讀出 | 次序不變；其間之核心由未完成之重練意圖、併入中之標記擋下，不修復、不提煉（EXT-43） |
+  | 日誌與檔頭所述之寫入順序 | 狀態（CAS、原子寫、`.prev`） | 字義改為「狀態（CAS、原子寫；其後 `.prev`）」；標記 → 狀態 → md → 記錄之序不變 |
+
+  盤點：`git grep -n "writeFileAtomic(prevOf" -- src` → 1 列（`coreStore.save`，在 `writeFileAtomic(file,` 之後）；`git grep -nE "loadPrev|prevOf\(" -- src` → 讀取端全集。
+- **回退之狀態一次寫成**：渲染雜湊於存狀態前算好並列入（`renderHashes` 之末筆＝回退後之渲染），投影與下一輪維護皆不再寫狀態——`.prev` 即為被回退之版本。
+- **執行鎖之釋放失敗**：`regenCore`、`reviveClaims`、`rollbackCore` 皆經 `ops/opLock.runInOpLock` 持鎖；本體拋錯而釋放亦失敗者拋**新** `Error`（訊息＝原錯誤之訊息＋釋放失敗之說明，`cause` 為原值，原有之 `code` 帶出），不改寫原錯誤（凍結、唯讀、非 `Error` 之值皆同）。盤點：`git grep -n "return runInOpLock(" -- src/ops` → 3 列（三個函數各一）。
+- 刻意之差與限制：①回退只能回到 `.prev` 之版本（實務上緊接於升版之後成立；其後若有只落帳之寫入即無從回退）——要回任意版須另有逐版快照（每次升版前存一份；本輪未做，見 state 已知缺口）；②回退不清失敗帳與影響留待（退避只影響排序）；③回退後 `.prev` 為被回退之版本（其版本高於現版，故 `rollbackCore` 不能「重做」——拒收 `to-version-not-lower`；唯前次回退未完成者於同一指令下續作，見上；被回退之版本以封存複本人工取回）；④`rollbackCore` 列入 `EXTRACT_UNGATED_WRITE_ENTRIES`（`kind:'undo'`）。
+- 測試：`unit-extract-rollback`（B1 成功：version、狀態內容、changelog 之 rollback 筆與 produced、封存複本、md 逐位元組同 v1、記錄、待判只結案該核心、手改不誤報、選件選得出 rollback、回退後下一輪重處理；B2 七個拒收碼＋鎖＋無 .prev，皆不改任何東西〔指紋比對〕；B3 預演不寫、不取時刻、輸入檢核）；`unit-extract-failpaths` ⑦（材料讀取失敗、狀態已寫而投影失敗、結案中斷、落盤衝突、標記寫不進與刪不掉之撤回與續作）；`unit-extract-textsafe` ①（執行鎖之釋放錯誤）；`unit-extract-provenance` P4（選件之各條件、且、同一步、含界、不可解析拋、輸入檢核、未知之鍵、型別、起晚於迄、只讀一次、先於讀集合、純讀、舊記錄不出現）；`unit-extract-registry`（寫入站點之反向盤點含 `rollbackCore`）。

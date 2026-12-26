@@ -8,8 +8,9 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { containment } from '../guards/similarity.mjs'
 import { ACCEPT_DROP_PREFIXES, CONSOLIDATE_OPS, KEY_OF_PREFIX, REF_FIELDS, allItemsOf, DEFAULT_CLAIM_KINDS, DEFAULT_LIMITS, DELTA_OPS, DISSOLVED_RETRACT_REASON, EXHAUSTED_REASON, ITEM_TEXT_FIELDS, MERGE_KEEP_MIN, PENDING_REVIEW_CAP, PROGRAM_RETRACT_REASONS, RECHECK_SKIP_REASONS, REPORTED_BASIS, RETRACT_REASONS, SKIP_REASONS, SPLIT_COVER_MIN, SPLIT_PART_MIN, TERMINAL_OPS, TERMINAL_SET, codeMapOf, deriveStatus, dissolveSidesOf, findItem, lengthCapOf, liveSourcesOf, noteOfCode, parseSide, unsupportedOf, withdrawnOf } from './coreState.mjs'
-import { textValueOf as str, textListOf as strs, uniq, jsonClone as clone } from '../core/capturePackage.mjs'
-import { rejectKindOf } from '../core/rejectKinds.mjs'
+import { cutAtChar, textValueOf as str, textListOf as strs, uniq, jsonClone as clone } from '../core/capturePackage.mjs'
+import { DOUBT_REASON_KINDS, rejectKindOf } from '../core/rejectKinds.mjs'
+import { pendingOpTextsOf } from './stateShape.mjs'
 
 /** 操作全集(判「未知操作」與「本模式不可用」之別) */
 const ALL_OPS = new Set([...DELTA_OPS, ...CONSOLIDATE_OPS])
@@ -64,24 +65,24 @@ export function opLengthProblem(op, limits) {
         return ''
     }
     switch (str(op?.op)) {
-        case 'essence': return essenceOver(str(op.text), lim)
-        case 'add': return over('claims', op)
-        case 'revise': {
-            const key = KEY_OF_PREFIX[str(op.id).charAt(0)] || 'claims'
-            const f = isobj(op.fields) ? op.fields : {}
-            return over(key, f, Object.keys(f).filter((k) => (TEXT_FIELDS[key] || []).includes(k)))
+    case 'essence': return essenceOver(str(op.text), lim)
+    case 'add': return over('claims', op)
+    case 'revise': {
+        const key = KEY_OF_PREFIX[str(op.id).charAt(0)] || 'claims'
+        const f = isobj(op.fields) ? op.fields : {}
+        return over(key, f, Object.keys(f).filter((k) => (TEXT_FIELDS[key] || []).includes(k)))
+    }
+    case 'param_add': return over('parameters', op)
+    case 'question_add': return over('questions', { text: op.text })
+    case 'dispute_add':
+    case 'dispute_update': {
+        for (const sd of isarr(op.sides) ? op.sides : []) {
+            const p = over('disputes', sd, ['position', 'conditions', 'basis'])
+            if (p) return p
         }
-        case 'param_add': return over('parameters', op)
-        case 'question_add': return over('questions', { text: op.text })
-        case 'dispute_add':
-        case 'dispute_update': {
-            for (const sd of isarr(op.sides) ? op.sides : []) {
-                const p = over('disputes', sd, ['position', 'conditions', 'basis'])
-                if (p) return p
-            }
-            return over('disputes', op.op === 'dispute_add' ? { question: op.question } : { note: op.note })
-        }
-        default: return ''
+        return over('disputes', op.op === 'dispute_add' ? { question: op.question } : { note: op.note })
+    }
+    default: return ''
     }
 }
 
@@ -190,7 +191,11 @@ export function applyDelta(state, delta, ctx = {}) {
     }
     // 失撐條目之補出處:同一差量內 confirm 帶本批出處者視為已補,洗白守門對其放行
     const resourced = new Set()
-    if (unsup0.any) ops.forEach((op) => { if (isobj(op) && op.op === 'confirm' && unsup0.items.has(str(op.id)) && srcOf(op.sources).length) resourced.add(str(op.id)) })
+    if (unsup0.any) {
+        ops.forEach((op) => {
+            if (isobj(op) && op.op === 'confirm' && unsup0.items.has(str(op.id)) && srcOf(op.sources).length) resourced.add(str(op.id))
+        })
+    }
     // 洗白守門:出處已撤之條目不得被合併(from／into)、不得被新本質、新爭議方或 contest 引用——
     //   否則失撐之內容經合併或引用,以他條之出處呈現;同一差量內已 confirm 補出處者除外
     const launderOf = (op) => {
@@ -352,9 +357,12 @@ export function applyDelta(state, delta, ctx = {}) {
         const did = op.op === 'contest' ? resolveRef(op.dispute).id : entry.id
         const d = did ? findItem(s, did)?.item : null
         if (!d || !isarr(d.sides)) return
-        const note = str(op._doubt.note).slice(0, (limits.note || 120) * 2) || '（終審未附說明）'
+        // 理由須屬終審存疑之列舉(與 workflow/verdicts 之 DOUBT_REASONS 同集):不屬者非程式依裁決所加,不寫入狀態
+        const reason = str(op._doubt.reason) || '非對立'
+        if (!Object.hasOwn(DOUBT_REASON_KINDS, reason)) return
+        const note = cutAtChar(str(op._doubt.note), (limits.note || 120) * 2) || '（終審未附說明）'
         const prev = isobj(d.doubt) ? d.doubt : null
-        d.doubt = { reason: str(op._doubt.reason) || '非對立', note, version, at, op: op.op, ...(op.op === 'contest' ? { claim: entry.id, side: parseSide(op.side) } : {}), count: (prev?.count || 0) + 1 }
+        d.doubt = { reason, note, version, at, op: op.op, ...(op.op === 'contest' ? { claim: entry.id, side: parseSide(op.side) } : {}), count: (prev?.count || 0) + 1 }
         hist(d, 'doubt', `${d.doubt.reason}：${note}`)
         touched.add(d.id)
     }
@@ -1187,12 +1195,28 @@ export function applyDelta(state, delta, ctx = {}) {
             for (const p of parts) {
                 const id = newId('claims')
                 const c = {
-                    id, kind: str(p.kind) || it.kind, facet: str(p.facet) || it.facet || '', text: str(p.text), conditions: strs(p.conditions), pros: strs(p.pros), cons: strs(p.cons),
+                    id,
+                    kind: str(p.kind) || it.kind,
+                    facet: str(p.facet) || it.facet || '',
+                    text: str(p.text),
+                    conditions: strs(p.conditions),
+                    pros: strs(p.pros),
+                    cons: strs(p.cons),
                     // 證據性質沿用原條(只拆不改;拆分不得改變證據性質而抬高封頂)
-                    period: str(p.period) || str(it.period), critique: str(p.critique), basis: str(it.basis), sources: [...(it.sources || [])],
+                    period: str(p.period) || str(it.period),
+                    critique: str(p.critique),
+                    basis: str(it.basis),
+                    sources: [...(it.sources || [])],
                     origin: it.origin || 'note',
-                    status: 'active', statusNote: '', validPeriod: '', supersededBy: '', mergedInto: '', retractReason: '',
-                    evidence: { level: '', basis: '', trace: '' }, addedIn: version, history: [{ version, at, op: 'split', note: `拆自 ${it.id}` }],
+                    status: 'active',
+                    statusNote: '',
+                    validPeriod: '',
+                    supersededBy: '',
+                    mergedInto: '',
+                    retractReason: '',
+                    evidence: { level: '', basis: '', trace: '' },
+                    addedIn: version,
+                    history: [{ version, at, op: 'split', note: `拆自 ${it.id}` }],
                 }
                 countOver('claims', c)
                 s.claims.push(c)
@@ -1315,7 +1339,7 @@ export function applyDelta(state, delta, ctx = {}) {
         linkFields(o, ['reason'], linkCodes) // 待審於日後另一批送審:理由中之本批代號換成連結;內容欄只換〔@ref〕(ES17 同上)
         linkFields(o, ['validPeriod', 'note', 'text'])
         o.sources = w.sources
-        w.resolved = ok ? o : null
+        w.resolved = ok ? pendingOpTextsOf(o) : null
         delete w._op
     }
     // 回報依差量原序號排列(處理順序為相序,與差量順序不同)
@@ -1355,8 +1379,13 @@ export function queuePendingReview(state, withheld, opt = {}) {
         const k = q.findIndex((x) => pendingKeyOf(x.op) === key)
         const prev = k >= 0 ? q[k] : (pool.find((x) => pendingKeyOf(x?.op) === key) || null)
         const entry = {
-            op: w.resolved, sources: w.sources || [], at: prev ? str(prev.at) : str(opt.at), version: s.version, reason: str(w.why) || str(opt.reason),
-            tries: (Number(prev?.tries) || 0) + (prev ? 1 : 0), es9Tries: (Number(prev?.es9Tries) || 0) + (w.es9 === true ? 1 : 0),
+            op: w.resolved,
+            sources: w.sources || [],
+            at: prev ? str(prev.at) : str(opt.at),
+            version: s.version,
+            reason: str(w.why) || str(opt.reason),
+            tries: (Number(prev?.tries) || 0) + (prev ? 1 : 0),
+            es9Tries: (Number(prev?.es9Tries) || 0) + (w.es9 === true ? 1 : 0),
             ...(prev ? { lastAt: str(opt.at) } : {}),
         }
         if (k >= 0) q.splice(k, 1, entry)

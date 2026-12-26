@@ -10,12 +10,16 @@
 //   (withStores)、日誌目錄之檔(findFiles)、讀 JSON 皆取抓取套件之 test/tools/testKit(經 captureForTest;四套件同一份),本檔原樣轉出;
 //   綁套件位置者(套件根 PKG_ROOT、暫存根 tmpRoot)以其工廠依本套件實例化。
 // 【測試之提煉設定】TEST_EXTRACT(3+3 席位為替身之 use、小批、門檻 2 篇、不等候)與 cfg.extract 淺合併——測試只寫與預設不同之鍵。
+// 【執行鎖釋放失敗】assertLockRelease:三個維運函數(regenCore、rollbackCore、reviveClaims)共用之驗法——釋放失敗以暫換 fs.unlinkSync(只對該鎖檔拋 EPERM)造成.
 // 【暫存】各測試自建專用資料夾(tmpRoot)、測完即刪(removeRoots;刪不掉者只警示)。
 // 【固定埠】本套件之測試埠 8881～8889:8881＝無人監聽之死埠(內建調度層之條目指向它即整鏈皆敗)、8882＝假 REST(上游之工作流入口之真實路徑)。
 
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { createKnowledgeExtract } from '../../src/createKnowledgeExtract.mjs'
 import {
-    pkgRootOf, tmpRootsOf, silentLog, logsOf, fileLogFactory, removeRoots, resetConceptFold, subReport, withStores, findFiles, readJsonFile,
+    pkgRootOf, tmpRootsOf, silentLog, logsOf, fileLogFactory, removeRoots, resetConceptFold, subReport, withStores, findFiles, readJsonFile
 } from './captureForTest.mjs'
 import { landNoteOf } from './summarizeForTest.mjs'
 import { seedNotes } from './relateForTest.mjs'
@@ -79,9 +83,107 @@ export function buildTestExtractor(root, overrides = {}) {
     return { flow: createKnowledgeExtract(cfg), cfg, ai: cfg.aiAdapter }
 }
 
+/** 執行鎖釋放失敗之說明(維運函數之回傳與拋錯所附;EPERM 為 assertLockRelease 所造) */
+const LOCK_LEFT = '釋放執行鎖失敗：鎖檔未能刪除（系統錯誤碼 EPERM，.+）；鎖檔於本行程結束或逾陳舊期限前仍擋住他行程之管線（各輪略過）'
+
+/**
+ * 令指定之鎖檔刪不掉而執行一段程式(暫換 fs.unlinkSync:只對該檔拋 EPERM);結束即還原並刪除鎖檔
+ *
+ * @param {String} lockFile 輸入鎖檔路徑
+ * @param {Function} fn 輸入 async () => 結果
+ * @returns {Promise<*>} 回傳 fn 之結果
+ */
+async function withStuckLock(lockFile, fn) {
+    const real = fs.unlinkSync
+    fs.unlinkSync = (file, ...rest) => {
+        if (path.resolve(String(file)) === path.resolve(lockFile)) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+        return real(file, ...rest)
+    }
+    try {
+        return await fn()
+    }
+    finally {
+        fs.unlinkSync = real
+        fs.rmSync(lockFile, { force: true })
+    }
+}
+
+/**
+ * 驗維運函數之執行鎖釋放(rulebook:釋放失敗須回報):釋放成功者回傳同未上鎖;釋放失敗者只多末項之說明、其餘欄位(含 ok)不變;
+ *   本體拋錯而釋放成功者原樣拋出同一個值;釋放亦失敗者拋出新錯誤(訊息＝原訊息加說明、cause＝原值、原有之 code 帶出),原值不改寫(凍結者亦可)
+ *
+ * @param {String} root 輸入暫存夾(鎖檔落其下)
+ * @param {Function} call 輸入 async (lockFile|undefined, hurt|undefined) => 回傳物件;每次自建夾具(同輸入同回傳);hurt 為 { value } 時本體須於取鎖之後拋出 value
+ * @param {String} list 輸入說明所在之欄('messages'：字串;'errors'：{ id, why })
+ * @returns {Promise<void>} 無回傳值(不合即拋 AssertionError)
+ */
+export async function assertLockRelease(root, call, list) {
+    let seq = 0
+    const lockOf = () => `${root}/release-${++seq}/run.lock`
+    const plain = await call(undefined)
+    const freed = lockOf()
+    assert.deepEqual(await call(freed), plain, '釋放成功:回傳逐鍵不變')
+    assert.ok(!fs.existsSync(freed), '鎖檔已刪')
+
+    const stuck = lockOf()
+    const r = await withStuckLock(stuck, async () => {
+        const out = await call(stuck)
+        assert.ok(fs.existsSync(stuck), '前提:鎖檔仍在')
+        return out
+    })
+    const last = r[list].at(-1)
+    assert.deepEqual({ ...r, [list]: r[list].slice(0, -1) }, plain, '釋放失敗:只多末項,ok 與其餘欄位不變')
+    if (list === 'errors') assert.deepEqual(Object.keys(last), ['id', 'why'])
+    if (list === 'errors') assert.equal(last.id, '')
+    assert.match(list === 'errors' ? last.why : last, new RegExp(`^${LOCK_LEFT}$`))
+
+    /** 本體拋錯時所拋之值(未拋為 null) */
+    const caught = async (file, value) => {
+        try {
+            await call(file, { value })
+        }
+        catch (e) {
+            return { value: e }
+        }
+        return null
+    }
+    const freedError = new Error('本體之錯誤')
+    assert.equal((await caught(lockOf(), freedError))?.value, freedError, '本體拋錯、釋放成功:同一錯誤物件')
+    assert.equal(freedError.message, '本體之錯誤', '釋放成功者訊息不變')
+    for (const [value, said, code] of [
+        [new Error('本體之錯誤'), '本體之錯誤'],
+        [Object.freeze(Object.assign(new Error('本體之錯誤'), { code: 'E_BODY' })), '本體之錯誤', 'E_BODY'],
+        ['非錯誤物件之值', '非錯誤物件之值'],
+        [undefined, 'undefined'],
+    ]) {
+        const file = lockOf()
+        const e = (await withStuckLock(file, () => caught(file, value)))?.value
+        assert.ok(e instanceof Error && e !== value, `本體拋錯、釋放失敗:拋出新錯誤(${String(value)})`)
+        assert.match(e.message, new RegExp(`^${said}（${LOCK_LEFT}）$`))
+        assert.deepEqual([Object.hasOwn(e, 'cause'), e.cause === value, e.code], [true, true, code], 'cause 為原值、code 帶出')
+        if (value instanceof Error) assert.equal(value.message, '本體之錯誤', '原錯誤不改寫')
+    }
+}
+
 export { silentLog, logsOf, fileLogFactory, removeRoots, resetConceptFold, subReport, withStores, findFiles, readJsonFile, seedNotes }
 
 export default {
-    PKG_ROOT, DEAD_PORT, FAKE_PORT, silentLog, TEST_EXTRACT, logsOf, fileLogFactory, tmpRoot, removeRoots, resetConceptFold, landNote, buildTestExtractor,
-    withStores, seedNotes, subReport, findFiles, readJsonFile,
+    PKG_ROOT,
+    DEAD_PORT,
+    FAKE_PORT,
+    silentLog,
+    TEST_EXTRACT,
+    logsOf,
+    fileLogFactory,
+    tmpRoot,
+    removeRoots,
+    resetConceptFold,
+    landNote,
+    buildTestExtractor,
+    withStores,
+    seedNotes,
+    subReport,
+    findFiles,
+    readJsonFile,
+    assertLockRelease,
 }

@@ -3,7 +3,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { TERMINAL_SET, allItemsOf, emptyState, essenceLostOf, excludedSourcesOf, liveSourcesOf, unsupportedOf, withdrawnOf } from './coreState.mjs'
-import { textValueOf as str } from '../core/capturePackage.mjs'
+import { cutAtChar, oneline, textValueOf as str } from '../core/capturePackage.mjs'
 
 
 /**
@@ -25,7 +25,8 @@ export function renderRules(rules) {
 }
 
 /**
- * 狀態之提示詞摘要(機制預設;domain 可自組):本質、主張(非終態)、爭議(未撤回)、參數、待解問題、相關概念;終態項只列 id 與一句
+ * 狀態之提示詞摘要(機制預設;domain 可自組):本質、主張(非終態)、爭議(未撤回)、參數、待解問題、相關概念;終態項只列 id 與一句。
+ *   各值之空白(含換行)壓成單行,一項恰一列;索引行之截字不切斷代理對
  *
  * @param {Object} state 輸入狀態
  * @param {Object} [opt={}] 輸入設定物件
@@ -44,8 +45,8 @@ export function stateDigest(state, opt = {}) {
     if (!isobj(opt)) opt = {}
     const s = state || emptyState()
     const lines = []
-    const j = (arr) => (isarr(arr) ? arr.filter(Boolean).join('；') : '')
-    const ev = (x) => (x.evidence?.level ? `證據${x.evidence.level}` : '證據未評估')
+    const j = (arr) => (isarr(arr) ? arr.filter(Boolean).map((x) => oneline(x, null)).join('；') : '')
+    const ev = (x) => (x.evidence?.level ? `證據${oneline(x.evidence.level, null)}` : '證據未評估')
     // 出處已撤:篇數一律計存活出處;失撐者標「出處已撤」、部分撤者標「部分出處已撤」
     const W = withdrawnOf(s)
     const un = unsupportedOf(s)
@@ -56,10 +57,10 @@ export function stateDigest(state, opt = {}) {
     //   程式另行禁止對只見索引行之項目下改狀態之操作(standards/opGuards 之可見性規則)
     const only = opt.only instanceof Set ? opt.only : null
     const idxLen = Number.isInteger(opt.indexLen) && opt.indexLen > 0 ? opt.indexLen : 30
-    const indexLine = (x, text) => `〔${x.id}〕（索引）${String(text || '').replace(/\s+/g, ' ').slice(0, idxLen)}…`
+    const indexLine = (x, text) => `〔${x.id}〕（索引）${cutAtChar(oneline(text, null), idxLen)}…`
     // 所引主張被取代／撤回而未重寫(stale):明示待重寫,起草端據以提出新 essence(規則表 essence 條)
     const claims = s.claims.filter((c) => !TERMINAL_SET.has(c.status))
-    if (s.essence?.text) lines.push(`【本質】${s.essence.text}${(s.essence.claims || []).length ? `（依〔${s.essence.claims.join('〕〔')}〕）` : ''}${isobj(s.essence.stale) ? `（所引主張〔${s.essence.stale.from}〕已於 v${s.essence.stale.version} 被取代或撤回，本質待重寫）` : ''}${lostEss.length ? `（所引主張〔${lostEss.join('〕〔')}〕之出處已撤，本質待重寫）` : ''}`)
+    if (s.essence?.text) lines.push(`【本質】${oneline(s.essence.text, null)}${(s.essence.claims || []).length ? `（依〔${s.essence.claims.join('〕〔')}〕）` : ''}${isobj(s.essence.stale) ? `（所引主張〔${oneline(s.essence.stale.from, null)}〕已於 v${s.essence.stale.version} 被取代或撤回，本質待重寫）` : ''}${lostEss.length ? `（所引主張〔${lostEss.join('〕〔')}〕之出處已撤，本質待重寫）` : ''}`)
     // 已有主張而無本質(首版之本質操作被拒、或從未提出):明示待歸納,下次處理此核心時起草端據以提出 essence——
     //   否則摘要只是少一行,無任何指示會補上
     else if (claims.length) lines.push('【本質】（尚未歸納——本核心已有主張而無本質，本批須以 essence 綜合現有主張）')
@@ -70,12 +71,12 @@ export function stateDigest(state, opt = {}) {
                 lines.push(indexLine(c, c.text))
                 continue
             }
-            const parts = [`〔${c.id}〕[${c.kind}${c.facet ? `｜${c.facet}` : ''}] ${c.text}`]
+            const parts = [`〔${c.id}〕[${oneline(c.kind, null)}${c.facet ? `｜${oneline(c.facet, null)}` : ''}] ${oneline(c.text, null)}`]
             if (c.conditions?.length) parts.push(`條件：${j(c.conditions)}`)
             if (opt.full && c.pros?.length) parts.push(`利：${j(c.pros)}`)
             if (opt.full && c.cons?.length) parts.push(`弊：${j(c.cons)}`)
-            if (c.period) parts.push(`時期：${c.period}`)
-            if (opt.full && c.critique) parts.push(`銳評：${c.critique}`)
+            if (c.period) parts.push(`時期：${oneline(c.period, null)}`)
+            if (opt.full && c.critique) parts.push(`銳評：${oneline(c.critique, null)}`)
             parts.push(`${ev(c)}、${srcNote(c)}${c.status === 'contested' ? '、有爭議' : ''}`)
             lines.push(parts.join('｜') + markOf(c))
         }
@@ -89,11 +90,11 @@ export function stateDigest(state, opt = {}) {
                 continue
             }
             const lostSides = un.sides.get(d.id)
-            const sides = (d.sides || []).map((sd, k) => `side ${k}：${sd.position}${sd.basis ? `〔${sd.basis}〕` : ''}${(sd.claims || []).length ? `（引〔${sd.claims.join('〕〔')}〕）` : ''}${lostSides?.has(k) ? '（出處已撤）' : ''}`).join('｜')
+            const sides = (d.sides || []).map((sd, k) => `side ${k}：${oneline(sd.position, null)}${sd.basis ? `〔${oneline(sd.basis, null)}〕` : ''}${(sd.claims || []).length ? `（引〔${sd.claims.join('〕〔')}〕）` : ''}${lostSides?.has(k) ? '（出處已撤）' : ''}`).join('｜')
             // 終審存疑只顯示至其後第一次提煉落盤(存疑產生之提煉落帳時 proposedAt 即其時刻):給起草端至少一次拆解之機會,
             //   但不讓同一則懷疑逐批呈現而累積成拆解(第二方被第一方之懷疑帶著走);md 與終審所見之觸及條目常駐(opt.allDoubts)
-            const doubt = d.status === 'open' && isobj(d.doubt) && (opt.allDoubts === true || str(d.doubt.at) >= str(s.proposedAt)) ? `｜終審存疑（${d.doubt.reason}）：${d.doubt.note}` : ''
-            lines.push(`〔${d.id}〕${d.status === 'resolved' ? '（已解決）' : ''}${d.question}${sides ? `｜${sides}` : ''}${doubt}${markOf(d)}`)
+            const doubt = d.status === 'open' && isobj(d.doubt) && (opt.allDoubts === true || str(d.doubt.at) >= str(s.proposedAt)) ? `｜終審存疑（${oneline(d.doubt.reason, null)}）：${oneline(d.doubt.note, null)}` : ''
+            lines.push(`〔${d.id}〕${d.status === 'resolved' ? '（已解決）' : ''}${oneline(d.question, null)}${sides ? `｜${sides}` : ''}${doubt}${markOf(d)}`)
         }
     }
     const params = s.parameters.filter((p) => !TERMINAL_SET.has(p.status))
@@ -101,23 +102,23 @@ export function stateDigest(state, opt = {}) {
         lines.push('【參數】')
         for (const p of params) {
             if (only && !only.has(p.id)) {
-                lines.push(indexLine(p, `${p.name}＝${p.value}`))
+                lines.push(indexLine(p, `${oneline(p.name, null)}＝${oneline(p.value, null)}`))
                 continue
             }
-            lines.push(`〔${p.id}〕${p.name}＝${p.value}${p.conditions ? `（${p.conditions}）` : ''}${p.period ? `｜時期：${p.period}` : ''}${p.claim ? `｜依〔${p.claim}〕` : ''}${un.items.has(p.id) ? '｜出處已撤（待補出處）' : ''}${markOf(p)}`)
+            lines.push(`〔${p.id}〕${oneline(p.name, null)}＝${oneline(p.value, null)}${p.conditions ? `（${oneline(p.conditions, null)}）` : ''}${p.period ? `｜時期：${oneline(p.period, null)}` : ''}${p.claim ? `｜依〔${p.claim}〕` : ''}${un.items.has(p.id) ? '｜出處已撤（待補出處）' : ''}${markOf(p)}`)
         }
     }
     const qs = s.questions.filter((q) => q.status === 'open')
     if (qs.length) {
         lines.push('【待解問題】')
-        for (const q of qs) lines.push(only && !only.has(q.id) ? indexLine(q, q.text) : `〔${q.id}〕${q.text}${un.items.has(q.id) ? '｜出處已撤' : ''}${markOf(q)}`)
+        for (const q of qs) lines.push(only && !only.has(q.id) ? indexLine(q, q.text) : `〔${q.id}〕${oneline(q.text, null)}${un.items.has(q.id) ? '｜出處已撤' : ''}${markOf(q)}`)
     }
-    if (s.related.length) lines.push(`【相關概念】${s.related.join('、')}`)
+    if (s.related.length) lines.push(`【相關概念】${s.related.map((x) => oneline(x, null)).join('、')}`)
     if ((s.pendingReview || []).length) {
-        lines.push(`【待審（終審失敗或未得裁決而暫緩之不可逆操作——取代、撤回、合併、拆解；出處支持覆核未完成之操作；勿重複提出）】${s.pendingReview.map((e) => `〔${e.op.id || e.op.into || e.op.ref || ''}〕${e.op.op}${e.op.by ? `→〔${e.op.by}〕` : ''}`).join('、')}`)
+        lines.push(`【待審（終審失敗或未得裁決而暫緩之不可逆操作——取代、撤回、合併、拆解；出處支持覆核未完成之操作；勿重複提出）】${s.pendingReview.map((e) => `〔${oneline(e.op.id || e.op.into || e.op.ref, null)}〕${oneline(e.op.op, null)}${e.op.by ? `→〔${oneline(e.op.by, null)}〕` : ''}`).join('、')}`)
     }
     const gone = allItemsOf(s).filter((x) => TERMINAL_SET.has(x.status))
-    if (gone.length) lines.push(`【已取代／撤回】${gone.map((x) => `〔${x.id}〕${x.status === 'retracted' ? `撤回（${x.retractReason}）` : `取代${x.mergedInto ? `（併入〔${x.mergedInto}〕）` : ''}`}`).join('、')}`)
+    if (gone.length) lines.push(`【已取代／撤回】${gone.map((x) => `〔${x.id}〕${x.status === 'retracted' ? `撤回（${oneline(x.retractReason, null)}）` : `取代${x.mergedInto ? `（併入〔${x.mergedInto}〕）` : ''}`}`).join('、')}`)
     return lines.length ? lines.join('\n') : '（尚無內容）'
 }
 

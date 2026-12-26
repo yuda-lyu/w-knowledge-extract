@@ -12,15 +12,17 @@
 //   逐核心動作鏈(載入、選篇、pass 與其落帳、渲染、落盤、逐棒日誌)在 stages/extractChain,步驟序列與專步排程在 stages/extractSteps,
 //   無 AI 維護在 stages/extractMaintain,投影寫入器(渲染、投影、修復、分身、程式寫入)在 stores/coreProjection,待判之登錄與結案在
 //   standards/holdSettle;編排與程式守門在 workflow/;提示詞、規則文字、分節摘要、版型屬 domain(domain/extractDomain)。
-// 【寫入順序】dirty 標記 → 狀態(CAS、原子寫、.prev)→ 再驗磁碟 rev → md(手改偵測)→ cores 記錄 → 筆記 extractedAt → 分身 → 清 dirty。
-//   中斷者下輪由 dirty 標記或載入時之對帳(rev 比對)以狀態重建投影(無 AI)。
+// 【寫入順序】dirty 標記 → 狀態(CAS、原子寫;其後 .prev)→ 再驗磁碟 rev → md(手改偵測)→ cores 記錄 → 筆記 extractedAt → 分身 → 清 dirty。
+//   中斷者下輪由 dirty 標記(標記所載待併之分身一併補完)或載入時之對帳(rev 比對)以狀態重建投影(無 AI)。
+// 【開工之序】重練意圖之消化 → 投影補做 → 待判之清掃 → 重送名單 → 維護。補做先於清掃:首次提煉中斷者於補做時才有記錄,先清掃即把其已提交之待判
+//   以「核心不在」結案;清掃所載入之狀態供維護重用,故補做亦須先完成。打掉重練未完成之核心(env.regenHeld)於各步與選題皆略過。
 // 【時間預算】各席位之預算於開工當下以整輪剩餘時間封頂(budget.capSeat),兩棒之間問 shouldStop;截止時本 pass 不套用、不計失敗,下輪再做。
 // 【失敗帳】dirs.state 下之失敗帳(stores/extractLedger 之 ATTEMPTS_FILE):本段行程內單一共享物件(並行概念共寫,讀改寫會失落更新),每核心處理後原子寫;
 //   記 tries／lastTriedAt／lastError(失敗即回隊尾)、noteTries(批內未涵蓋之重送次數)、整併嘗試。
 //   凡「本輪對此核心有嘗試而未落盤」皆須落帳,否則選題每輪照選、每輪照失敗:AI 失敗、鏈內例外、狀態檔損壞／非本格式／遺失、
 //   CAS 衝突 → tries＋1;時間預算截止只記 lastTriedAt(不是它的錯,但也不是沒試過)。
 // 【分身】settleTwins 只在「主核心」(coreForKey 所選)落盤後執行;分身自己落盤時不得反過來把主核心標 merged(否則高版本之主核心被分身吞掉)。
-// 【知識或關聯變更時更新核心(要點 2)】每輪順序:停用判斷 → dirty 補做 →
+// 【知識或關聯變更時更新核心(要點 2)】每輪順序:停用判斷 → 重練意圖 → dirty 補做 → 待判清掃 →
 //   無 AI 維護(maintainCores:首見基準、墓碑驅動之撤出處／恢復、投影更新、重審項統計;在時間守門之前)→ 時間守門 → 選題(INFO)→
 //   逐核心(待審 → [僅重審] → 整併 → 提煉批次×追趕;一般批先放重審筆記)→ 待審／僅重審專步。偵測在 stages/extractMaintain、重審項判定在 standards/recheck;
 //   重審沿用 3+3 與既有操作詞彙(起草、審計、修訂、終審附【重審】段;所涉條目強制全文;撤回另有守門,coreState ⑯)。
@@ -31,8 +33,10 @@
 import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import { applyTaps, budgetOf, createPromptFpCache, listHolds, noteDocIdOf, oneline, pipelineDueOf, pkgIdOf, retryRequestedOf, sha1, stageFields, stdReport } from '../core/capturePackage.mjs'
+import { intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
+import { strictReader, countOf, funOf } from '../core/extractOptions.mjs'
 import { RS4, readConflictEvents, readEdgeAudit, relateDomainNeedsOf } from '../core/relatePackage.mjs'
-import { extractFeatureProblems, extractPickOf, extractResolvedProblem, extractSeatsProblem } from '../core/extractSettings.mjs'
+import { EXTRACT_SETTING_TYPES, extractFeatureProblems, extractPickOf, extractResolvedProblem, extractSeatsProblem } from '../core/extractSettings.mjs'
 import { extractStatInit } from '../logContract.mjs'
 import { isReady, orphanNotes, pickCategories, pickConcepts } from '../stores/conceptSelection.mjs'
 import { createContentCache, createNoTopCache, saveNoTopCache } from '../stores/contentCache.mjs'
@@ -90,7 +94,8 @@ export function extractPromptId(domain, seats) {
  * @param {Function} [opt.deadline] 輸入軟性截止判定函數，未給則用 budgetOf(ctx).expired
  * @param {Integer} [opt.minRemainingMs=900000] 輸入開工與每一步之門檻:剩餘時間不足即不再開始下一步，未給則用 settings.extract.minRemainingMs
  * @returns {Object} 回傳 stage 物件 { name, run }
- * @throws {Error} 執行期 settings.extract.ai 不是 3+3 席位(見 extractSeatsProblem)、或 settings.extract 未經解析(缺鍵或型別不合;見 extractResolvedProblem)時拋出
+ * @throws {Error} minNotes、notesPerTarget(正整數)、parallel、minRemainingMs(非負整數)、categoryFallback、shouldStop、deadline 給了而無效時拋出(建立時;訊息「invalid opt.<鍵>: must be
+ *   <種類>」);執行期 settings.extract.ai 不是 3+3 席位(見 extractSeatsProblem)、或 settings.extract 未經解析(缺鍵或型別不合;見 extractResolvedProblem)時拋出
  * @example
  * need test in nodejs.
  *
@@ -102,6 +107,17 @@ export function stageExtract(opt = {}) {
     if (!isobj(opt)) {
         opt = {}
     }
+    // 決定範圍、批量與停止條件之覆寫:建立時即檢核(給了而無效即拋,不改用設定之值;類別後備之形狀與設定同一判準)
+    const rd = strictReader('stageExtract', opt)
+    const own = {
+        minNotes: countOf(rd, 'minNotes', null),
+        notesPerTarget: countOf(rd, 'notesPerTarget', null),
+        parallel: countOf(rd, 'parallel', null, 0),
+        minRemainingMs: countOf(rd, 'minRemainingMs', null, 0),
+        categoryFallback: rd.strict('categoryFallback', null, EXTRACT_SETTING_TYPES.categoryFallback.test, EXTRACT_SETTING_TYPES.categoryFallback.desc),
+        shouldStop: funOf(rd, 'shouldStop'),
+        deadline: funOf(rd, 'deadline'),
+    }
 
     const chain = opt.chain || applyTaps(
         [mwLoadState(opt), mwSelectNotes(opt), mwPass(opt), mwRenderState(opt), mwPersistState(opt)],
@@ -110,10 +126,14 @@ export function stageExtract(opt = {}) {
 
     return {
         ...stageFields(opt, { name: 'extract' }),
-        run: async (ctx) => {
-            const { stores, settings, dirs, clock } = ctx.deps
+        run: async (ctx0) => {
+            // 日誌一律單行:於入口包住 logger(core/textSafe),本段與其動作鏈、專步皆取此 ctx 與 env.log
+            const log = lineLogOf(ctx0.log)
+            const ctx = { ...ctx0, log }
+            const { settings, dirs, clock } = ctx.deps
+            // 寫入集合(待判、檢核紀錄、核心記錄)之每一筆先補正半個字元(集合不收):於入口包住集合,各寫入站點不必各自補正
+            const stores = intakeStoresOf(ctx.deps.stores)
             const k = settings.extract
-            const log = ctx.log
             // 本輪統計:初值由日誌契約生成(logContract 之 extractStatInit;鍵之意義與分組見 EXTRACT_REPORT_KEYS.detail.extract 各列註解);
             //   條件鍵(backlog、disabled、skippedForBudget)於該條件下才寫入
             const stat = extractStatInit()
@@ -121,7 +141,7 @@ export function stageExtract(opt = {}) {
             for (const name of ['notes', 'cores', 'relations', 'holds', 'checks']) {
                 if (!isobj(stores?.[name])) throw new Error(`提煉段需要 stores.${name} 集合（notes、cores、relations、holds、checks 必開；${name === 'holds' ? EXTRACT_API_HINT.holdsStore : (name === 'checks' ? EXTRACT_API_HINT.checksStore : '每輪依賴之 stores')}）`)
             }
-            const parallel = opt.parallel ?? k.perRun
+            const parallel = own.parallel ?? k.perRun
             if (parallel === 0) {
                 // 停用(extract.perRun 明給 0):合法設定,不是容量問題——不選題、不載入筆記、不呼叫 AI;dirty 補做、對帳與維護留待重新啟用之輪。
                 //   型別與值域(負數、非整數、字串)由 resolveSettings 於啟動期拋錯,此處只認 0
@@ -129,8 +149,8 @@ export function stageExtract(opt = {}) {
                 return stdReport({ detail: { ...stat, disabled: true } })
             }
             const budget = budgetOf(ctx)
-            const deadline = opt.deadline || budget.expired
-            const minRemainingMs = opt.minRemainingMs ?? k.minRemainingMs
+            const deadline = own.deadline || budget.expired
+            const minRemainingMs = own.minRemainingMs ?? k.minRemainingMs
             const timeOk = () => !deadline() && budget.remainingMs() >= minRemainingMs
             const domain = opt.domain || ctx.deps.domains.extract
             const seatProblem = extractSeatsProblem(k.ai)
@@ -236,8 +256,8 @@ export function stageExtract(opt = {}) {
                 log,
                 at: clock.iso8(),
                 stamp: clock.stamp8(),
-                store: coreStoreOf(dirs),
-                shouldStop: opt.shouldStop || budget.shouldStop,
+                store: coreStoreOf(dirs, { log }),
+                shouldStop: own.shouldStop || budget.shouldStop,
                 remainingMs: budget.remainingMs, // 與 shouldStop 同源;席位預算用盡且剩餘不足一次嘗試 → 視為截止(workflow/runPass cutOff)
                 contentCache: createContentCache(path.join(dirs.state, CONTENT_CACHE_FILE), domain), // 已消化筆記之內容鍵(mtime＋大小快取)
                 recheck: new Map(), // 核心 id → 本輪開工時之重審項(維護時統計;選篇時以當下狀態重算)
@@ -271,7 +291,15 @@ export function stageExtract(opt = {}) {
                 const typeOf = relationTypeNowOf(relDomain)
                 // 快照與留待皆為狀態(非派生檔):壞檔或錯形狀即隔離並告警(stores/extractFiles);快照壞了本輪只能以現行邊重建基準——載明其間之事件不產生,不假稱首見
                 let snapshotCorrupt = false
-                const prevSnap = readLedgerJson(path.join(dirs.state, EDGE_SEEN_FILE), { shape: EXTRACT_LEDGER_SHAPES.edgeSeen, stamp: env.stamp, log, hint: '本輪以現行邊重建快照基準（其間之關聯變更事件不產生）', onCorrupt: () => { snapshotCorrupt = true } })
+                const prevSnap = readLedgerJson(path.join(dirs.state, EDGE_SEEN_FILE), {
+                    shape: EXTRACT_LEDGER_SHAPES.edgeSeen,
+                    stamp: env.stamp,
+                    log,
+                    hint: '本輪以現行邊重建快照基準（其間之關聯變更事件不產生）',
+                    onCorrupt: () => {
+                        snapshotCorrupt = true
+                    }
+                })
                 const ev = relationEventsOf(prevSnap, relations, readEdgeAudit(dirs.state), { typeOf })
                 const isConflict = (t) => !!t && (t === conflictType || conflictNames.includes(t))
                 const edgeById = new Map(relations.map((e) => [e.id, e]))
@@ -303,40 +331,40 @@ export function stageExtract(opt = {}) {
                 resend: env.resend.get(coreId) || [],
                 ...(env.impact ? { impact: true, readyOf: env.impact.readyOf, edgeOf: env.impact.edgeOf } : {}),
             })
+            // 前次中斷者之投影補做(dirty 標記;無 AI):先於清掃(檔頭【開工之序】)
+            await redoDirtyProjections(env, domain, log, stat)
             // 已不適用之未結待判先清掃(落盤未完成之假待判、筆記已刪、核心不在、條目終態),再算重送名單——否則假待判會被重送
             await sweepStaleHolds(env, log, stat)
             // 逾限筆記之待判登錄(檢定標準 ES15):提示詞識別(起草模板＋規則＋起草席位鏈)變更、或使用者要求重試(摘要套件之 requestRetry)→ 本輪重送
             env.promptId = extractPromptId(domain, d0)
             env.resend = new Map() // 核心 id → 重送之筆記 id
-            {
-                for (const h of await listHolds(stores.holds, { status: 'open', object: ES15.object, std: ES15.std })) {
-                    const { coreId, id: nid } = parseItemOid(h.oid)
-                    if (!coreId || !nid) continue
-                    if (h.ctx?.promptId !== env.promptId || retryRequestedOf(h)) env.resend.set(coreId, [...(env.resend.get(coreId) || []), nid])
+            for (const h of await listHolds(stores.holds, { status: 'open', object: ES15.object, std: ES15.std })) {
+                const { coreId, id: nid } = parseItemOid(h.oid)
+                if (!coreId || !nid) continue
+                if (h.ctx?.promptId !== env.promptId || retryRequestedOf(h)) env.resend.set(coreId, [...(env.resend.get(coreId) || []), nid])
+            }
+            // 出處支持覆核判不了(ES9):負責者 pipeline 者下次處理本核心時重送;使用者要求重試者同
+            for (const h of await listHolds(stores.holds, { status: 'open', object: ES15.object, std: ES9.std })) {
+                const { coreId, id: nid } = parseItemOid(h.oid)
+                if (!coreId || !nid) continue
+                if (pipelineDueOf(h)) env.resend.set(coreId, [...new Set([...(env.resend.get(coreId) || []), nid])])
+            }
+            // 主張層(ES9 存量、ES8)之待判:使用者要求重試 → 本輪強制重判;ES9 之豁免 → 維護時解除隔離
+            if (supportStock || orphanCheck) {
+                for (const h of await listHolds(stores.holds, { object: CLAIM_OBJECT })) {
+                    const { coreId, id: cid } = parseItemOid(h.oid)
+                    if (!coreId || !cid) continue
+                    const add = (m) => m.set(coreId, new Set([...(m.get(coreId) || []), cid]))
+                    if (h.std === ES9.std && h.status === 'waived') add(env.stockWaived)
+                    else if (h.status === 'open' && retryRequestedOf(h)) add(h.std === ES9.std ? env.stockRetry : env.orphanRetry)
                 }
-                // 出處支持覆核判不了(ES9):負責者 pipeline 者下次處理本核心時重送;使用者要求重試者同
-                for (const h of await listHolds(stores.holds, { status: 'open', object: ES15.object, std: ES9.std })) {
-                    const { coreId, id: nid } = parseItemOid(h.oid)
-                    if (!coreId || !nid) continue
-                    if (pipelineDueOf(h)) env.resend.set(coreId, [...new Set([...(env.resend.get(coreId) || []), nid])])
-                }
-                // 主張層(ES9 存量、ES8)之待判:使用者要求重試 → 本輪強制重判;ES9 之豁免 → 維護時解除隔離
-                if (supportStock || orphanCheck) {
-                    for (const h of await listHolds(stores.holds, { object: CLAIM_OBJECT })) {
-                        const { coreId, id: cid } = parseItemOid(h.oid)
-                        if (!coreId || !cid) continue
-                        const add = (m) => m.set(coreId, new Set([...(m.get(coreId) || []), cid]))
-                        if (h.std === ES9.std && h.status === 'waived') add(env.stockWaived)
-                        else if (h.status === 'open' && retryRequestedOf(h)) add(h.std === ES9.std ? env.stockRetry : env.orphanRetry)
-                    }
-                }
-                // 爭議覆核判不了(ES14):待判中者不再自動排入;使用者要求重試者(重試時刻晚於登錄更新)照常排入;
-                //   使用者豁免(保留爭議與存疑)者亦不再排入——除非其後又有新的終審存疑(存疑時刻晚於豁免;維護時以當下狀態判,standards/disputeCheck 之 disputeHeldIdsOf)
-                if (disputeCheck) {
-                    for (const [coreId, x] of disputeHoldSetsOf(await listHolds(stores.holds, { object: ES14_OBJECT, std: ES14.std }), retryRequestedOf)) {
-                        env.disputeHeld.set(coreId, x.held)
-                        env.disputeWaived.set(coreId, x.waived)
-                    }
+            }
+            // 爭議覆核判不了(ES14):待判中者不再自動排入;使用者要求重試者(重試時刻晚於登錄更新)照常排入;
+            //   使用者豁免(保留爭議與存疑)者亦不再排入——除非其後又有新的終審存疑(存疑時刻晚於豁免;維護時以當下狀態判,standards/disputeCheck 之 disputeHeldIdsOf)
+            if (disputeCheck) {
+                for (const [coreId, x] of disputeHoldSetsOf(await listHolds(stores.holds, { object: ES14_OBJECT, std: ES14.std }), retryRequestedOf)) {
+                    env.disputeHeld.set(coreId, x.held)
+                    env.disputeWaived.set(coreId, x.waived)
                 }
             }
             // 檢定標準 ES2／ES16 之材料(stores/noteFacts 之 extractMaterialOf;與符合度掃描同一定義);讀不到 → null(未能判定);本輪內快取
@@ -349,8 +377,6 @@ export function stageExtract(opt = {}) {
             // 已交衝突核對(RS4)之邊(任一狀態,待判登錄之 oid):維護之已見衝突回頭檢查(ES5)據以不移出已交核對者——與符合度掃描、存量處置同一判定
             //   (standards/coreStandards 之 es5CtxOf 同取 RS4.std 之登錄);stores.holds 為本段必開之集合(入口已檢),讀入失敗即本輪拋出,不靜默略過
             env.rs4Held = new Set((await listHolds(stores.holds, { std: RS4.std })).map((h) => h.oid))
-            // 前次中斷者之投影補做(dirty 標記;無 AI)
-            await redoDirtyProjections(env, domain, log, stat)
             // 無 AI 之維護(首見基準、撤出處／恢復、投影更新、重審項):在時間守門之前——不需 AI,不因時間不足而停擺
             await maintainCores(env, domain, log, stat, k)
             if (!timeOk()) {
@@ -365,29 +391,31 @@ export function stageExtract(opt = {}) {
             const catchup = picked.catchup
             const pick = {
                 ...picked,
-                minNotes: opt.minNotes ?? picked.minNotes,
-                notesPerTarget: opt.notesPerTarget ?? picked.notesPerTarget,
+                minNotes: own.minNotes ?? picked.minNotes,
+                notesPerTarget: own.notesPerTarget ?? picked.notesPerTarget,
                 attempts: Object.fromEntries(Object.entries(ledger.data).map(([key, v]) => [key, v])),
                 now: Date.parse(env.at),
             }
             // 本輪開工時之積壓(主標籤、該核心未用過之篇數,含未達入選下限者):外部巡檢以其走勢對照實際消化(notesUsed)
             stat.backlog = pickConcepts(notes, cores, { ...pick, minPending: 0, maxWaitDays: 0, attempts: {} }).reduce((n, t) => n + t.pending.length, 0)
-            let targets = pickConcepts(notes, cores, pick).slice(0, parallel)
+            // 打掉重練未完成之概念不選(其核心待同指令續作;此時提煉會另立新核心,或寫進即將刪除者)
+            const free = (ts) => ts.filter((t) => !env.regenHeld.hasKey(t)).slice(0, parallel)
+            let targets = free(pickConcepts(notes, cores, pick))
             // 閒置輪(概念層無一般目標)之空餘名額,依序:
             //   ①久候尾數:既有核心只剩 1～3 篇待提煉且等待逾 extract.maxWaitDays 者——一般規則(≥ extract.minPending)下永不入選,
             //     概念不再進料時這幾篇就永遠進不了核心;閒置輪不擠占滿批,故只在此補做
             //   ②類別後備(預設停用;opt／extract.categoryFallback 給物件才開啟):只收久候孤兒,見 stores/conceptSelection 之 orphanNotes
             if (targets.length === 0) {
-                targets = pickConcepts(notes, cores, { ...pick, minPending: 1 }).filter((t) => t.core).slice(0, parallel)
+                targets = free(pickConcepts(notes, cores, { ...pick, minPending: 1 }).filter((t) => t.core))
                 if (targets.length > 0) {
                     stat.tails = targets.length
                     log.info(`提煉：概念層無一般目標，補做久候尾數（${targets.map((t) => `${t.concept}×${t.pending.length}`).join('、')}）`)
                 }
             }
-            const cf = opt.categoryFallback ?? k.categoryFallback
+            const cf = own.categoryFallback ?? k.categoryFallback
             if (targets.length === 0 && isobj(cf)) {
                 const orphans = orphanNotes(notes, cores, { minNotes: pick.minNotes, maxWaitDays: pick.maxWaitDays, graceDays: pick.graceDays, now: pick.now })
-                targets = pickCategories(orphans, cores, { ...cf, notesPerTarget: pick.notesPerTarget, maxWaitDays: pick.maxWaitDays, graceDays: pick.graceDays, attempts: pick.attempts, now: pick.now, fallbackCategory: ctx.deps.vocab?.fallbackCategory }).slice(0, parallel)
+                targets = free(pickCategories(orphans, cores, { ...cf, notesPerTarget: pick.notesPerTarget, maxWaitDays: pick.maxWaitDays, graceDays: pick.graceDays, attempts: pick.attempts, now: pick.now, fallbackCategory: ctx.deps.vocab?.fallbackCategory }))
                 if (targets.length > 0) log.info(`提煉：概念層無合格群組，改走類別層（${targets.map((t) => t.concept).join('、')}；久候孤兒 ${orphans.length} 篇）`)
             }
             if (targets.length === 0) log.info(`提煉：無累積足量新筆記的概念${isobj(cf) ? '或類別' : ''}`)

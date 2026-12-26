@@ -21,7 +21,8 @@ import { ES14, DISPUTE_WORD, disputeItemsOf, disputeHashOf, dissolveOpOf, runDis
 import { panelRetryOf, panelWhyLabelOf, voteTextOf } from '../standards/panelVotes.mjs'
 import { callerOf } from './aiCall.mjs'
 import { extractStatInit } from '../logContract.mjs'
-import { textValueOf as str } from '../core/capturePackage.mjs'
+import { cutAtChar, textValueOf as str } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { producedMetaOf } from '../core/producedChain.mjs'
 import { noteTitleFnOf } from '../stores/noteFacts.mjs'
 
@@ -57,7 +58,7 @@ import { noteTitleFnOf } from '../stores/noteFacts.mjs'
  */
 export async function runDisputePass(o) {
     const { state, concept, domain, seats, ai } = o
-    const log = typeof o.log === 'function' ? o.log : () => {}
+    const log = lineLogOf(o.log)
     const at = str(o.at)
     const stats = extractStatInit(['disputeChecked', 'disputeOpposed', 'disputeDissolved', 'disputeHeld', 'disputeRetry', 'disputeStdRejected', 'disputeCalls', 'disputeUnreadable'])
     const contentOf = typeof o.contentOf === 'function' ? o.contentOf : () => null
@@ -75,7 +76,11 @@ export async function runDisputePass(o) {
     const call = callerOf(ai, { parse: parseDisputeChecks, check: checkDisputeChecks, shouldStop: o.shouldStop, remainingMs: o.remainingMs, onCall: o.onCall })
     const boundary = str((Array.isArray(domain.rules) ? domain.rules : []).find((r) => r?.id === 'disputeBoundary')?.text)
     const rc = await runDisputeCheck({
-        items, concept, contentOf, titleOf: noteTitleFnOf(o.notesById), seats,
+        items,
+        concept,
+        contentOf,
+        titleOf: noteTitleFnOf(o.notesById),
+        seats,
         buildPrompt: (p) => domain.buildDisputeCheckPrompt({ ...p, ...(boundary ? { boundary } : {}) }),
         call,
     })
@@ -106,7 +111,7 @@ export async function runDisputePass(o) {
             else {
                 held.push({ id: it.key, why: d.why, detail: voteTextOf(d), hash: disputeHashOf(it.dispute, noteKeyOf) })
                 stats.disputeHeld++
-                log(`爭議覆核[${concept}]：〔${it.key}〕判不了（${panelWhyLabelOf(d.why)}）——待判（使用者）：${voteTextOf(d).slice(0, 200)}`)
+                log(`爭議覆核[${concept}]：〔${it.key}〕判不了（${panelWhyLabelOf(d.why)}）——待判（使用者）：${cutAtChar(voteTextOf(d), 200)}`)
             }
             continue
         }
@@ -114,7 +119,7 @@ export async function runDisputePass(o) {
             opposed.push({ it, d })
             decided.push(it.key)
             stats.disputeOpposed++
-            log(`爭議覆核[${concept}]：〔${it.key}〕兩席判真對立——存疑結案（${str(d.verdict.reason).slice(0, 80)}）`)
+            log(`爭議覆核[${concept}]：〔${it.key}〕兩席判真對立——存疑結案（${cutAtChar(str(d.verdict.reason), 80)}）`)
             continue
         }
         // 非對立:依序以成立之各票之拆解欄位組操作,取第一個過閘者
@@ -132,7 +137,7 @@ export async function runDisputePass(o) {
         }
         if (!chosen) {
             stats.disputeStdRejected++
-            held.push({ id: it.key, why: 'dissolve-rejected', detail: `兩席判非對立（${DISPUTE_WORD[d.verdict.verdict] || d.verdict.verdict}），拆解欄位${cands.length ? `未過納入閘：${fails.join('｜').slice(0, 200)}` : '缺漏'}；${voteTextOf(d)}`, hash: disputeHashOf(it.dispute, noteKeyOf) })
+            held.push({ id: it.key, why: 'dissolve-rejected', detail: `兩席判非對立（${DISPUTE_WORD[d.verdict.verdict] || d.verdict.verdict}），拆解欄位${cands.length ? `未過納入閘：${cutAtChar(fails.join('｜'), 200)}` : '缺漏'}；${voteTextOf(d)}`, hash: disputeHashOf(it.dispute, noteKeyOf) })
             stats.disputeHeld++
             log(`爭議覆核[${concept}]：〔${it.key}〕兩席判非對立，但拆解${cands.length ? '未過納入閘' : '欄位缺漏'}——不拆解、待判（使用者）`)
             continue
@@ -150,7 +155,7 @@ export async function runDisputePass(o) {
                 const cur = (s.disputes || []).find((x) => x.id === it.key)
                 if (!cur) continue
                 // hash＝含各方出處內容鍵之素材雜湊(專步與掃描比之)、shape＝只含結構之雜湊(渲染等不讀內容鍵者比之)
-                s.doubtChecks[it.key] = { v: ES14.v, verdict: 'opposed', doubtVersion: Number(cur.doubt?.version) || 0, doubtCount: Number(cur.doubt?.count) || 1, hash: disputeHashOf(cur, noteKeyOf), shape: disputeHashOf(cur), version: Number(s.version) || 0, at, seats: panelSeats(d.votes), reason: str(d.verdict.reason).slice(0, 200) }
+                s.doubtChecks[it.key] = { v: ES14.v, verdict: 'opposed', doubtVersion: Number(cur.doubt?.version) || 0, doubtCount: Number(cur.doubt?.count) || 1, hash: disputeHashOf(cur, noteKeyOf), shape: disputeHashOf(cur), version: Number(s.version) || 0, at, seats: panelSeats(d.votes), reason: cutAtChar(str(d.verdict.reason), 200) }
             }
         }
         return { state: s }

@@ -18,7 +18,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { PANEL_UNSURE, PANEL_WHY, panelSeats, runPanelPage } from '../core/summarizePackage.mjs'
-import { sha1, textValueOf as str, uniq } from '../core/capturePackage.mjs'
+import { cutAtChar, sha1, textValueOf as str, uniq } from '../core/capturePackage.mjs'
 import { needsCheck } from '../core/relatePackage.mjs'
 import { HASH_FIELD_SEP, TERMINAL_SET, unsupportedOf, withdrawnOf } from '../stores/coreState.mjs'
 import { itemOidOf } from '../stores/extractHolds.mjs'
@@ -275,12 +275,12 @@ export async function runOrphanCheck(o) {
             continue
         }
         if (rows.length && rows.every((r) => r.d.status === 'decided' && r.d.verdict.verdict === 'none')) {
-            results.set(it.key, { status: 'none', notes: [], why: '', detail: rows.map((r) => str(r.d.verdict.reason)).join('｜').slice(0, 300), seats: panelSeats(rows[0].d.votes) })
+            results.set(it.key, { status: 'none', notes: [], why: '', detail: cutAtChar(rows.map((r) => str(r.d.verdict.reason)).join('｜'), 300), seats: panelSeats(rows[0].d.votes) })
             continue
         }
         const und = rows.filter((r) => r.d.status !== 'decided')
         const retry = !rows.length || und.some((r) => r.d.why === PANEL_WHY.MISSING || r.d.why === PANEL_WHY.SAME_PROVIDER)
-        results.set(it.key, { status: retry ? 'retry' : 'held', notes: [], why: retry ? (und.find((r) => r.d.why === PANEL_WHY.MISSING) ? PANEL_WHY.MISSING : PANEL_WHY.SAME_PROVIDER) : (und[0]?.d.why || PANEL_WHY.DISAGREE), detail: und.map((r) => voteTextOf(r.d, { chars: 50, by: true })).join('｜').slice(0, 300), seats: '' })
+        results.set(it.key, { status: retry ? 'retry' : 'held', notes: [], why: retry ? (und.find((r) => r.d.why === PANEL_WHY.MISSING) ? PANEL_WHY.MISSING : PANEL_WHY.SAME_PROVIDER) : (und[0]?.d.why || PANEL_WHY.DISAGREE), detail: cutAtChar(und.map((r) => voteTextOf(r.d, { chars: 50, by: true })).join('｜'), 300), seats: '' })
     }
     return { results, calls, stopped: false, pages }
 }

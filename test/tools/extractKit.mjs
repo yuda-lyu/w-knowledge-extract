@@ -12,6 +12,8 @@
 //   ④ 判定小組替身:panelCall(各覆核執行器之 call 契約)、panelAi(各專步經 AI 調度層之工作流入口呼叫)——依段名回覆;各案之票(依提示詞之項)由各案寫
 //   ⑤ 提煉段之環境:writeNote／noteRow(筆記 md 與記錄)、mkEnvIn(目錄、筆記、記憶體集合、設定、domains)、addNotes(追加筆記)、runStage(跑一次提煉段)
 //   ⑥ 不執行之替身:noAi(只建構之案;取工作流入口即拋——被呼叫即是缺陷)、blankAi(只建構、不執行之案;工作流入口回空物件)
+//   ⑦ 外來文字之壓行:WS_VARIANTS(空白變體與其應然)、LONG_VALUE(250 字之值)、assertOneLined(逐欄差分;核心 md、狀態摘要、提示詞共用)、
+//     richCoreState(各段皆有內容之核心狀態);截斷:assertCutAtChar(上限處不切斷代理對)
 // 【家】本檔之具名定義為其「家」(看得到本檔之測試檔不得另定義同名件);時鐘(clock)與標注(ANN)為一行之資料常數,
 //   不在此限(各檔之題材夾具可有自己的一份;位元組相同者改取本檔)。
 
@@ -23,7 +25,8 @@ import { writeMd } from '../../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../../src/core/relatePackage.mjs'
 import { resolveExtractSettings } from '../../src/core/extractSettings.mjs'
 import { applyDelta, coverageOf, commitBatch } from '../../src/stores/coreDelta.mjs'
-import { emptyState } from '../../src/stores/coreState.mjs'
+import { emptyState, DISSOLVED_RETRACT_REASON } from '../../src/stores/coreState.mjs'
+import { ES14, disputeHashOf } from '../../src/standards/disputeCheck.mjs'
 import { createExtractDomain } from '../../src/domain/extractDomain.mjs'
 import { stageExtract } from '../../src/stages/extractStage.mjs'
 import { ATTEMPTS_FILE } from '../../src/stores/extractFiles.mjs'
@@ -454,10 +457,146 @@ export const noAi = Object.freeze({
 export const blankAi = Object.freeze({ getWkf: () => ({}), seatSpec: () => null, recordCall: () => {} })
 
 
+// ═══════════════════════ ⑦ 外來文字之壓行 ═══════════════════════
+
+/**
+ * 外來文字之空白變體:每列 [原值, 壓行後之應然];涵蓋換行(LF、空行、CRLF、CR)、Tab、全形空格、不換行空格、連續空白、頭尾空白
+ *
+ * @type {Array}
+ */
+export const WS_VARIANTS = deepFreeze([
+    ['甲\n## 假', '甲 ## 假'],
+    ['甲\n\n- 〔C9〕假', '甲 - 〔C9〕假'],
+    ['甲\r\n假', '甲 假'],
+    ['甲\r假', '甲 假'],
+    ['甲\t假', '甲 假'],
+    ['甲\u{3000}假', '甲 假'],
+    ['甲\u{a0}假', '甲 假'],
+    ['甲  假', '甲 假'],
+    [' \n甲假\t\u{3000}', '甲假'],
+])
+
+/** 逾 200 字之值(壓行之第二參數漏寫 null 者截為 200 字) */
+export const LONG_VALUE = `${'長'.repeat(249)}尾`
+
+/**
+ * 驗一欄之外來文字逐格壓成單行:各空白變體之輸出等於代以應然值者(逐欄差分)、輸出含應然值、該欄確有輸出、250 字之值未截
+ *
+ * @param {String} name 輸入欄名(斷言訊息用)
+ * @param {Function} render 輸入 (值) => 輸出文字
+ * @param {Object} [opt={}] 輸入 { variants:Array(預設 WS_VARIANTS), long:Boolean(預設 true;該欄另有字數上限者給 false) }
+ * @returns {void} 無回傳值(不合即拋 AssertionError)
+ */
+export function assertOneLined(name, render, opt = {}) {
+    for (const [raw, flat] of opt.variants || WS_VARIANTS) {
+        const got = render(raw)
+        assert.equal(got, render(flat), `${name}：${JSON.stringify(raw)} 之輸出須等於 ${JSON.stringify(flat)} 者`)
+        assert.ok(got.includes(flat), `${name}：輸出須含壓行後之值 ${JSON.stringify(flat)}`)
+    }
+    assert.notEqual(render('甲 ## 假'), render('甲'), `${name}：該欄確有輸出`)
+    if (opt.long !== false) assert.ok(render(LONG_VALUE).includes(LONG_VALUE), `${name}：250 字之值不截`)
+}
+
+/**
+ * 驗一處截斷不切斷代理對(emoji):純 BMP 文字恰截至上限;切點落在代理對中間者少取一個碼元;代理對恰在上限內者照收;輸出皆為合法字串
+ *
+ * @param {String} name 輸入截斷處之名(斷言訊息用)
+ * @param {Function} render 輸入 (值) => 截斷後之文字;值於其中連續出現,其前之固定字樣一併計入上限(可為 async)
+ * @param {Integer} max 輸入上限(碼元)
+ * @returns {Promise<void>} 無回傳值(不合即拋 AssertionError)
+ */
+export async function assertCutAtChar(name, render, max) {
+    const C = '龘' // 固定字樣不會出現之字:以其首次出現處定出固定字樣之長度
+    const full = await render(C.repeat(max + 40))
+    assert.equal(full.length, max, `${name}：逾上限者恰截至 ${max}`)
+    const lead = full.slice(0, full.indexOf(C))
+    const room = max - lead.length
+    assert.equal(full, `${lead}${C.repeat(room)}`, `${name}：值於截斷處連續出現`)
+    const split = await render(`${C.repeat(room - 1)}\u{1F600}${'尾'.repeat(40)}`)
+    assert.equal(split, `${lead}${C.repeat(room - 1)}`, `${name}：切點落在代理對中間 → 少取一個碼元`)
+    assert.ok(split.isWellFormed(), `${name}：輸出為合法字串`)
+    assert.equal(await render(`${C.repeat(room - 2)}\u{1F600}${'尾'.repeat(40)}`), `${lead}${C.repeat(room - 2)}\u{1F600}`, `${name}：代理對恰在上限內者照收`)
+}
+
+/**
+ * 各段皆有內容之核心狀態(核心 md 與狀態摘要之逐欄差分用):每一狀態之條目、待審、沿革、撤除之筆記、待判皆有;各清單之受測項之後另有一項
+ *
+ * @param {Function} [set] 輸入 (狀態) => void,就地改一欄(爭議覆核之形狀雜湊於其後計)
+ * @returns {Object} 回傳核心狀態
+ */
+export function richCoreState(set = () => {}) {
+    const s = emptyState({ coreId: 'k', concept: '概念一', scope: 'concept' })
+    Object.assign(s, { version: 3, updatedAt: '2026-10-02', proposedAt: '2026-10-01', consumed: ['n1', 'n9'] })
+    s.withdrawn = { n9: { at: '2026-10-02', title: '已刪之篇', reason: 'deleted' } }
+    s.held = { C3: { std: 'ES9', at: '2026-10-02', why: '兩席不一致之說明' } }
+    s.essence = { text: '本質文字', claims: ['C1'], sources: ['n1'], at: '', stale: null }
+    const mid = { level: '中' }
+    s.claims = [
+        { id: 'C1', kind: 'rule', text: '主張一', facet: '面向一', conditions: ['條件一', '條件二'], pros: ['利一', '利二'], cons: ['弊一', '弊二'], period: '期間一', critique: '銳評一', status: 'active', sources: ['n1'], evidence: mid },
+        { id: 'C2', kind: 'rule', text: '失撐主張', status: 'active', sources: ['n9'], evidence: mid },
+        { id: 'C3', kind: 'rule', text: '待判主張', status: 'active', sources: ['n1'], evidence: mid },
+        { id: 'C4', kind: 'rule', text: '撤回主張', status: 'retracted', retractReason: '離題', sources: ['n1'] },
+        { id: 'C5', kind: 'rule', text: '舊主張', status: 'superseded', supersededBy: 'C1', statusNote: '新研究', validPeriod: '較早之期', sources: ['n1'] },
+    ]
+    s.parameters = [
+        { id: 'P1', name: '參數一', value: '值一', conditions: '參數條件', period: '參數期間', status: 'active', sources: ['n1'], evidence: mid },
+        { id: 'P2', name: '舊參數', status: 'superseded', statusNote: '改名', sources: ['n1'] },
+    ]
+    s.disputes = [
+        { id: 'D1', question: '爭議之問', status: 'open', note: '爭議之註', sides: [{ position: '甲方立場', conditions: ['方之條件一', '方之條件二'], basis: '理論', sources: ['n1'] }, { position: '乙方立場', sources: ['n1'] }], doubt: { reason: '非對立', note: '存疑之註', version: 3, count: 1, at: '2026-10-02' } },
+        { id: 'D2', question: '拆解之問', status: 'retracted', retractReason: DISSOLVED_RETRACT_REASON, statusNote: '回答不同問題', sides: [{ position: '丙方立場', claims: ['C1'] }] },
+        { id: 'D3', question: '撤回之問', status: 'retracted', retractReason: '離題' },
+    ]
+    s.questions = [{ id: 'Q1', text: '待解之問', status: 'open', sources: ['n1'] }, { id: 'Q2', text: '已結之問', status: 'resolved', resolution: '結案之答', sources: ['n1'] }]
+    s.related = ['相關一', '相關二']
+    s.pendingReview = [{ op: { op: 'supersede', id: 'C1', by: '@x', reason: '待審之由' }, reason: '終審失敗' }]
+    s.essenceHistory = [{ version: 2, text: '先前本質' }]
+    s.doubtChecks = { D1: { v: ES14.v, verdict: 'opposed', doubtVersion: 3, doubtCount: 1, version: 3, reason: '覆核之由' } }
+    set(s)
+    s.doubtChecks.D1.shape = disputeHashOf(s.disputes[0])
+    return s
+}
+
 export default {
-    extractDirsOf, clock, fixedClock, recLog, has, readState, ledgerOf, seedCore,
-    SEATS, ROLE, ANN, batchOf, codesIn, acceptOps, auditOps, keepAll, verdictOn, auditHigh, echoIntegrate, draftAll, onlyFirst, doubtOn, cover, PROMPT_ROLES, roleOfPrompt,
-    scriptAi, seatAi, panelCall, panelAi,
-    writeNote, noteRow, mkEnvIn, addNotes, runStage,
-    noAi, blankAi,
+    WS_VARIANTS,
+    LONG_VALUE,
+    assertOneLined,
+    assertCutAtChar,
+    richCoreState,
+    extractDirsOf,
+    clock,
+    fixedClock,
+    recLog,
+    has,
+    readState,
+    ledgerOf,
+    seedCore,
+    SEATS,
+    ROLE,
+    ANN,
+    batchOf,
+    codesIn,
+    acceptOps,
+    auditOps,
+    keepAll,
+    verdictOn,
+    auditHigh,
+    echoIntegrate,
+    draftAll,
+    onlyFirst,
+    doubtOn,
+    cover,
+    PROMPT_ROLES,
+    roleOfPrompt,
+    scriptAi,
+    seatAi,
+    panelCall,
+    panelAi,
+    writeNote,
+    noteRow,
+    mkEnvIn,
+    addNotes,
+    runStage,
+    noAi,
+    blankAi,
 }

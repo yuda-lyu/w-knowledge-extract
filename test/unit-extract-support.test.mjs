@@ -10,17 +10,23 @@ import { findItem, holdItems, withdrawSources } from '../src/stores/coreState.mj
 import { ES9, claimAssertion, supportItemsOf, checkSupportVerdictOf, seatSupportVotesOf, packSupportPages, runSupportCheck, parseSupportChecks, checkSupportChecks, supportByEffects } from '../src/standards/supportCheck.mjs'
 import { revisableOf, fieldsOf, applySupportFixes, supportFixesOf, runSupportRevise } from '../src/standards/supportRevise.mjs'
 import { stockHashOf, stockNeedsOf, pickStock } from '../src/standards/supportStock.mjs'
-import { EXTRACT_PANEL_WHY, panelRetryOf, panelWhyLabelOf } from '../src/standards/panelVotes.mjs'
+import { EXTRACT_PANEL_WHY, panelRetryOf, panelWhyLabelOf, voteTextOf } from '../src/standards/panelVotes.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
-import { seedCore, ANN, panelCall } from './tools/extractKit.mjs'
+import { seedCore, ANN, panelCall, assertCutAtChar } from './tools/extractKit.mjs'
 
 const AT = '2026-10-04T20:00:00+08:00'
 const SEED = [{ code: 'N0', id: 's0' }, { code: 'N9', id: 's9' }]
 const BATCH = [{ code: 'N1', id: 'n1' }, { code: 'N2', id: 'n2' }]
-const seeded = () => seedCore({ coreId: 'm', concept: '動量', ops: [
-    { op: 'add', kind: 'rule', text: '動量報酬可持續 3 到 12 個月', conditions: ['美股'], period: '1990至2020年', sources: ['N0'], ...ANN },
-    { op: 'dispute_add', question: '動量是否於台股有效', sides: [{ position: '台股動量顯著', sources: ['N0'] }, { position: '台股反轉主導', sources: ['N9'] }] },
-], batch: SEED, at: AT })
+const seeded = () => seedCore({
+    coreId: 'm',
+    concept: '動量',
+    ops: [
+        { op: 'add', kind: 'rule', text: '動量報酬可持續 3 到 12 個月', conditions: ['美股'], period: '1990至2020年', sources: ['N0'], ...ANN },
+        { op: 'dispute_add', question: '動量是否於台股有效', sides: [{ position: '台股動量顯著', sources: ['N0'] }, { position: '台股反轉主導', sources: ['N9'] }] },
+    ],
+    batch: SEED,
+    at: AT
+})
 
 describe('unit-extract-support', function() {
 
@@ -113,6 +119,13 @@ describe('unit-extract-support', function() {
         assert.equal(checkSupportChecks({ checks: 'x' }), false)
         const m = seatSupportVotesOf(j, new Set([1, 2]))
         assert.deepEqual([m.get(1)?.verdict, m.get(2), m.has(9)], ['supported', null, false])
+    })
+
+    it('voteTextOf:理由之字數上限(預設 60、chars 可另給)不切斷代理對(EXT-42;其文字落入待判與檢核紀錄)', async () => {
+        const reasonOf = (o) => (v) => voteTextOf({ votes: [{ seat: 'first', provider: 'p', verdict: { verdict: 'none', reason: v } }] }, o).replace(/^first:p:none（/, '').replace(/）$/, '')
+        await assertCutAtChar('預設', reasonOf(), 60)
+        await assertCutAtChar('chars 50', reasonOf({ chars: 50 }), 50)
+        assert.equal(reasonOf()('甲\n乙'), '甲\n乙', '未給 oneline 者不壓行(行為不變)')
     })
 
     it('packSupportPages:頁內出處(去重)字數逾上限即開新頁;同出處不重算;單項超上限獨佔一頁(不截斷)', () => {

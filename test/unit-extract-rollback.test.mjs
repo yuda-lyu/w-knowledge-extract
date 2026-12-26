@@ -14,7 +14,7 @@ import { acquireLock, listHolds, putHold } from '../src/core/capturePackage.mjs'
 import { rollbackCore, ROLLBACK_REFUSED } from '../src/ops/rollbackCore.mjs'
 import { coreVersionsByProvenance } from '../src/ops/coreVersionsByProvenance.mjs'
 import { scriptAi, draftAll, readState } from './tools/extractKit.mjs'
-import { tmpRoot, removeRoots, resetConceptFold, landNote, buildTestExtractor, withStores, seedNotes, fileLogFactory, PKG_ROOT } from './tools/extractTestKit.mjs'
+import { tmpRoot, removeRoots, resetConceptFold, landNote, buildTestExtractor, withStores, seedNotes, fileLogFactory, PKG_ROOT, assertLockRelease } from './tools/extractTestKit.mjs'
 import { sleep } from './tools/captureForTest.mjs'
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8')).version
@@ -42,6 +42,7 @@ describe('unit-extract-rollback', function() {
         md: fs.readFileSync(core.file, 'utf8'),
         rec: await coreRec(),
         archive: fs.existsSync(`${dirs().state}/core/archive`) ? fs.readdirSync(`${dirs().state}/core/archive`).sort() : [],
+        dirty: fs.existsSync(`${dirs().state}/core/dirty`) ? fs.readdirSync(`${dirs().state}/core/dirty`).sort() : [],
     })
 
     before(async () => {
@@ -176,6 +177,33 @@ describe('unit-extract-rollback', function() {
             }
         })
 
+        it('落盤時狀態檔已被他處改動(rev 與載入時不同)→ 拒絕(state-unreadable)、移除封存複本;他處之內容不被覆蓋', async () => {
+            const keep = fs.readFileSync(stateFile(), 'utf8')
+            const moved = JSON.stringify({ ...JSON.parse(keep), rev: JSON.parse(keep).rev + 1 })
+            const before = await fingerprint()
+            try {
+                const r = await withStores(flow, (s) => rollbackCore({
+                    ...s,
+                    holds: {
+                        get: (...a) => s.holds.get(...a),
+                        replace: (...a) => s.holds.replace(...a),
+                        // 待判於載入狀態之後、落盤之前讀取:於此刻改動狀態檔
+                        select: (...a) => {
+                            fs.writeFileSync(stateFile(), moved)
+                            return s.holds.select(...a)
+                        },
+                    },
+                }, concept, { dirs: dirs(), domain: flow.info().domains.extract }))
+                assert.deepEqual([r.ok, r.refused, r.toVersion], [false, ROLLBACK_REFUSED.stateUnreadable, 1])
+                assert.match(r.messages.join('｜'), /回退未寫入（/)
+                assert.equal(fs.readFileSync(stateFile(), 'utf8'), moved)
+            }
+            finally {
+                fs.writeFileSync(stateFile(), keep)
+            }
+            assert.equal(await fingerprint(), before, '未留封存複本、其餘不動')
+        })
+
         it('只跑過一輪之新核心(尚無 .prev;首次寫入無前一份)→ no-prev', () => {
             assert.deepEqual([snap.noPrev.ok, snap.noPrev.refused], [false, ROLLBACK_REFUSED.noPrev])
         })
@@ -189,6 +217,23 @@ describe('unit-extract-rollback', function() {
             assert.deepEqual(r.plan, { coreId: core.id, fromVersion: 2, toVersion: 1, archive: true, holds: [] })
             assert.equal(await fingerprint(), before)
             assert.match(r.messages.join('｜'), /預演：將回退「視差量測」v2 → v1/)
+            // 時鐘只供寫入:預演不取時刻與戳記(取值即拋之時鐘亦可預演)
+            const never = () => assert.fail('預演不取時刻')
+            const same = await roll({ dryRun: true, clock: { iso8: never, stamp8: never } })
+            assert.deepEqual(same, r)
+        })
+
+        it('執行鎖釋放失敗 → messages 末項寫明、ok(可回退者 true、拒絕者 false)與其餘欄位不變;本體拋錯者拋出新錯誤(附說明、cause 為原值)(釋放成功者回傳不變)', async () => {
+            const before = await fingerprint()
+            for (const [o, ok] of [[{ dryRun: true }, true], [{ toVersion: 7 }, false]]) {
+                await assertLockRelease(`${root}/release`, (lockFile, hurt) => withStores(flow, async (s) => {
+                    const stores = hurt ? { ...s, cores: { select: () => Promise.reject(hurt.value), replace: async () => {} } } : s
+                    const r = await rollbackCore(stores, concept, { dirs: dirs(), domain: flow.info().domains.extract, ...o, ...(lockFile ? { lockFile } : {}) })
+                    assert.equal(r.ok, ok)
+                    return r
+                }), 'messages')
+            }
+            assert.equal(await fingerprint(), before, '預演與拒絕不改任何東西')
         })
 
         // 回退之寫入時刻交產出鏈(本地時區秒位 ±hh:mm;不收 Z 與毫秒),不合者拋;須先於封存複本等任何寫入(否則留下未回退之封存檔)
@@ -228,6 +273,8 @@ describe('unit-extract-rollback', function() {
                 await putHold(s.holds, { object: 'claim', oid: 'other-core:C1', std: 'ES9', reason: '他核心之待判', next: 'n', owner: 'user' }, '2026-11-08T12:00:00+08:00')
             })
             ctx = { recBefore: await coreRec() }
+            // 記錄未帶檔案路徑者:md 寫至核心目錄之預設檔名(與該核心原有之 md 同一檔)
+            await withStores(flow, (s) => s.cores.replace({ ...ctx.recBefore, file: '' }))
             r = await roll({ stamp: 'RB1', by: '王小明' })
         })
 
@@ -237,6 +284,7 @@ describe('unit-extract-rollback', function() {
             assert.match(r.archived[0], new RegExp(`/core/archive/${core.id}\\.state\\.json\\.rollback-RB1$`))
             assert.equal(r.holdsResolved.length, 1)
             assert.equal(r.produced.stage, 'rollback')
+            assert.ok(r.messages.includes(`已回退「${concept}」：v2 → v1（md 與記錄已重渲染）`), r.messages.join('；'))
         })
 
         it('被回退之版本在封存目錄:內容即回退前之現版(v2)狀態,含其 changelog 與 produced', () => {

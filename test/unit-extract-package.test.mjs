@@ -33,6 +33,7 @@
 //   README §17 之測試表與固定埠之敘述 ↔ 實際之測試檔;判準自檢(合成之原始碼)
 // 執行:在套件根 node <mocha> test/unit-extract-package.test.mjs(掃描為唯讀;〈打包清單〉執行 npm pack --dry-run、〈範例 g.mjs〉於 test/_tmp 暫存夾執行;不連網、不呼叫 AI)
 
+/* eslint no-template-curly-in-string: "off" -- 判準自檢之案例即原始碼內樣板字串之字面 */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -47,7 +48,7 @@ import { resolveExtractSettings, EXTRACT_DEFAULT, EXTRACT_AI_DEFAULT } from '../
 import { EXTRACT_VOCAB_DEFAULT, resolveExtractVocab, extractGuideDefaultOf } from '../src/core/vocab/extractVocab.mjs'
 import {
     specifiersOf, lexSource, exportedNamesOf, namedImportsOf, domainTermsIn, HOST_CLI, historyHitsOf, userTextHitsOf, historyScanOf, userTextScanOf, benchCaseNotesOf,
-    sourceFilesOf,
+    sourceFilesOf
 } from './tools/captureForTest.mjs'
 import { blankAi } from './tools/extractKit.mjs'
 import { resetConceptFold, tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
@@ -427,7 +428,7 @@ function tmpProblemsOf(docs, exempt = {}) {
     const bad = []
     for (const { file, src } of docs) {
         const { strings, skeleton } = lexSource(src)
-        if (!exempt[file] && strings.some((t) => /(^|[\\/\u0000])_tmp([\\/\u0000]|$)/.test(t))) bad.push(`${file}:手寫暫存根(字串含 _tmp;改用 tmpRoot)`)
+        if (!exempt[file] && strings.some((t) => t.split(/[\\/]|\0/).includes('_tmp'))) bad.push(`${file}:手寫暫存根(字串含 _tmp;改用 tmpRoot)`)
         if (/\btmpRoot\(/.test(skeleton) && !/\bremoveRoots\(/.test(skeleton)) bad.push(`${file}:建了暫存根而未以 removeRoots 刪除並回驗`)
     }
     return bad
@@ -482,29 +483,29 @@ describe('unit-extract-package', function() {
         it('掃描器自檢:各種 import 形式皆能取出指定詞;註解(含分號與引號)、字串、樣板與正規表示式字面不干擾;分類器抓得到跑出套件、專案目錄、繞過匯入點與絕對路徑', () => {
             // 動態 import 之固定樣本以拼接組成:本檔自身亦在掃描範圍,不可含完整之 import(...) 字樣
             const fixture = [
-                "import a from './a.mjs'",
+                'import a from \'./a.mjs\'',
                 'import {',
                 '    b, // 註解含;分號與 \'單引號\' 與 "雙引號"',
-                "} from '../../srcPack/x.mjs'",
+                '} from \'../../srcPack/x.mjs\'',
                 'export {',
-                "    c, // 註解;含 'quote'",
-                "} from './c.mjs'",
-                "export * from 'wsemi/src/isobj.mjs'",
-                "import 'side-effect-pkg'",
-                `const m = await ${'imp'}${"ort('../../src/y.mjs')"}`,
-                "// import d from 'commented-out'",
-                "/* import e from 'in-block' */",
+                '    c, // 註解;含 \'quote\'',
+                '} from \'./c.mjs\'',
+                'export * from \'wsemi/src/isobj.mjs\'',
+                'import \'side-effect-pkg\'',
+                `const m = await ${'imp'}${'ort(\'../../src/y.mjs\')'}`,
+                '// import d from \'commented-out\'',
+                '/* import e from \'in-block\' */',
                 '/**',
-                " * import f from 'in-jsdoc'",
+                ' * import f from \'in-jsdoc\'',
                 ' */',
-                "const s = \"import g from './in-string.mjs'\"",
-                "const t = `import h from './in-template.mjs'`",
-                "const u = `x${'y'}\nimport i from './in-template-expr.mjs'\n`",
-                "const re = /['\"]/g; import k from './after-regex.mjs'",
-                "const z = a / 2; import l from './after-division.mjs'",
+                'const s = "import g from \'./in-string.mjs\'"',
+                'const t = `import h from \'./in-template.mjs\'`',
+                'const u = `x${\'y\'}\nimport i from \'./in-template-expr.mjs\'\n`',
+                'const re = /[\'"]/g; import k from \'./after-regex.mjs\'',
+                'const z = a / 2; import l from \'./after-division.mjs\'',
             ].join('\n')
             assert.deepEqual(specifiersOf(fixture).sort(), ['../../src/y.mjs', '../../srcPack/x.mjs', './a.mjs', './after-division.mjs', './after-regex.mjs', './c.mjs', 'side-effect-pkg', 'wsemi/src/isobj.mjs'])
-            const sk = lexSource("const x = 'import y from \"z\"' // 註解 import w from 'v'\nconst r = /from 'q'/").skeleton
+            const sk = lexSource('const x = \'import y from "z"\' // 註解 import w from \'v\'\nconst r = /from \'q\'/').skeleton
             assert.doesNotMatch(sk, /import|from|註解/)
             assert.match(classify('test/x.test.mjs', '../../srcPack/x.mjs').problem, /跑出套件根/)
             assert.match(classify('src/stages/x.mjs', PORTS.capture.entrySpec).problem, /抓取套件須經單一匯入點 src\/core\/capturePackage\.mjs/)
@@ -609,8 +610,8 @@ describe('unit-extract-package', function() {
         it('三埠只列套件程式碼所需之名:所列每一名,非測試檔至少一檔經該埠具名取用(只供測試之名經測試專用之橋接)', () => {
             // 規則:上層可依賴之面以埠明列之名為準——埠多列只供測試之名,即把測試之需求寫成套件之依賴面(移植時誤以為套件需要)
             // 判準自檢:轉出取對外之名(x as y → y)、匯入取被匯入之名(y as z → y);多行、註解與字串不干擾
-            assert.deepEqual(exportedNamesOf("export {\n    a, // 說明;b\n    c as d,\n} from '../x.mjs'\nconst s = \"export { q } from './q.mjs'\""), ['a', 'd'])
-            assert.deepEqual(namedImportsOf("import { d as e, a } from '../core/capturePackage.mjs'\n// import { q } from './q.mjs'").map((x) => `${x.spec}:${x.name}`), ['../core/capturePackage.mjs:d', '../core/capturePackage.mjs:a'])
+            assert.deepEqual(exportedNamesOf('export {\n    a, // 說明;b\n    c as d,\n} from \'../x.mjs\'\nconst s = "export { q } from \'./q.mjs\'"'), ['a', 'd'])
+            assert.deepEqual(namedImportsOf('import { d as e, a } from \'../core/capturePackage.mjs\'\n// import { q } from \'./q.mjs\'').map((x) => `${x.spec}:${x.name}`), ['../core/capturePackage.mjs:d', '../core/capturePackage.mjs:a'])
             const lib = libFiles()
             for (const p of Object.values(PORTS)) {
                 const names = exportedNamesOf(readText(p.file))
@@ -640,15 +641,16 @@ describe('unit-extract-package', function() {
         const groupOf = (file) => (file.startsWith('test/') ? 'test' : file.startsWith('src/') ? 'lib' : 'tool')
 
         /**
-         * wsemi 自行規定並安裝之依賴:自有套件之慣例是依賴由該自有套件統籌,使用端不重列(自 node_modules 之 wsemi/package.json 讀取,由近而遠)
+         * 某自有套件自行規定並安裝之依賴:自有套件之慣例是依賴由該自有套件統籌,使用端不重列(自 node_modules 之 <名>/package.json 讀取,由近而遠)
          *
+         * @param {String} name 輸入自有套件名
          * @returns {Set} 回傳套件名集合
          */
-        function providedByWsemi() {
+        function providedBy(name) {
             for (let dir = ROOT; ; dir = path.dirname(dir)) {
-                const f = `${dir}/node_modules/wsemi/package.json`
+                const f = `${dir}/node_modules/${name}/package.json`
                 if (fs.existsSync(f)) return new Set(Object.keys(JSON.parse(fs.readFileSync(f, 'utf8')).dependencies || {}))
-                if (path.dirname(dir) === dir) throw new Error('找不到 node_modules/wsemi(須先安裝套件依賴)')
+                if (path.dirname(dir) === dir) throw new Error(`找不到 node_modules/${name}(須先安裝套件依賴)`)
             }
         }
 
@@ -672,12 +674,14 @@ describe('unit-extract-package', function() {
             const scan = scanAll()
             const deps = new Set(Object.keys(pkg.dependencies || {}))
             const dev = new Set(Object.keys(pkg.devDependencies || {}))
-            const byWsemi = providedByWsemi()
+            const byWsemi = providedBy('wsemi')
+            // 編譯與文件工具套件所帶入者(如語法樹解析之 acorn)只供測試與工具;src/ 不得取用(正式安裝時不在)
+            const byTools = providedBy(BUILD_TOOLS)
             assert.ok(deps.has('wsemi') && byWsemi.has('lodash-es'), '前提:wsemi 為依賴且其依賴含 lodash-es')
             const used = { lib: new Set(), test: new Set(), tool: new Set() }
             for (const r of scan.rows.filter((x) => x.kind === 'package' && x.pkg && !x.problem)) used[groupOf(r.file)].add(r.pkg)
             const libMissing = [...used.lib].filter((p) => !deps.has(p) && !byWsemi.has(p))
-            const devMissing = [...used.test, ...used.tool].filter((p) => !deps.has(p) && !dev.has(p) && !byWsemi.has(p))
+            const devMissing = [...used.test, ...used.tool].filter((p) => !deps.has(p) && !dev.has(p) && !byWsemi.has(p) && !byTools.has(p))
             assert.deepEqual([libMissing, devMissing], [[], []], '被 import 之套件須列於 package.json')
             assert.deepEqual([...deps].filter((p) => !used.lib.has(p)), [], 'dependencies 不得有 src/ 未使用者')
             // 測試執行器 mocha 由 scripts.test 呼叫、不被 import:隨編譯工具套件安裝(同自有套件),不在 import 對帳之內,但須可解析
@@ -776,8 +780,8 @@ describe('unit-extract-package', function() {
 
         it('發布內容(README、*.csv、非測試 .mjs〔src/、g.mjs、toolg/〕、隨包發布之 test/tools/*.mjs)不含宿主之痕跡:磁碟機絕對路徑(含字串字面中之跳脫形)、使用者目錄與宿主之名(專案名、通知管道);其餘 test/ 不計(不發布)', () => {
             // 判準自檢:被抓到與不誤判(盤符之相對寫法、網址、正斜線之範例路徑不算;宿主名不分大小寫、字首相近之他詞不算)
-            for (const s of ['C:\\work\\x', "'d:\\\\kb'", '/Users/me/x', 'C:/Users/me']) assert.ok(HOST_PATH.test(s), s)
-            for (const s of ['c:/kb/db', "workDir: 'd:/my-kb'", 'https://a.example/b', 'a:b', '相對\\路徑']) assert.ok(!HOST_PATH.test(s), s)
+            for (const s of ['C:\\work\\x', '\'d:\\\\kb\'', '/Users/me/x', 'C:/Users/me']) assert.ok(HOST_PATH.test(s), s)
+            for (const s of ['c:/kb/db', 'workDir: \'d:/my-kb\'', 'https://a.example/b', 'a:b', '相對\\路徑']) assert.ok(!HOST_PATH.test(s), s)
             for (const s of ['TELEGRAM_TEXT_MAX', 'telegram 通知']) assert.ok(HOST_NAME.test(s), s)
             for (const s of ['telegraph', '知識庫']) assert.ok(!HOST_NAME.test(s), s)
             const files = [...sourceFiles('.mjs').filter((f) => !f.startsWith('test/') || f.startsWith('test/tools/')), ...sourceFiles('.csv').filter((f) => !f.startsWith('test/')), 'README.md']
@@ -872,15 +876,15 @@ describe('unit-extract-package', function() {
             const cd = caseDocs()
             assert.ok(cd.filter((d) => /#note$/.test(d.file)).length >= 6 && cd.filter((d) => /\.why$/.test(d.file)).length >= 60, `題組之說明須在掃描範圍:${cd.length}`)
             assert.deepEqual(benchCaseNotesOf('x.json', '{"note":"說明","cases":[{"id":"a","why":"理由","input":{"text":"程式碼審查"}}]}'), [{ file: 'x.json#note', text: '說明' }, { file: 'x.json#a.why', text: '理由' }], '只取說明,不取材料')
-            for (const s of ['w-knowledge-extractor', "from 'w-knowledge-extractor/src/WKnowledgeExtractor.mjs'", 'createKnowledgeExtractor(cfg)', 'WKnowledgeExtractor.mjs', 'import WKnowledgeExtractor from']) {
+            for (const s of ['w-knowledge-extractor', 'from \'w-knowledge-extractor/src/WKnowledgeExtractor.mjs\'', 'createKnowledgeExtractor(cfg)', 'WKnowledgeExtractor.mjs', 'import WKnowledgeExtractor from']) {
                 assert.ok(OLD.test(s), s)
             }
-            for (const s of ['w-knowledge-extract', "from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'", 'createKnowledgeExtract(cfg)', 'WKnowledgeExtract', 'WKnowledgeExtract.mjs']) {
+            for (const s of ['w-knowledge-extract', 'from \'w-knowledge-extract/src/WKnowledgeExtract.mjs\'', 'createKnowledgeExtract(cfg)', 'WKnowledgeExtract', 'WKnowledgeExtract.mjs']) {
                 assert.equal(OLD.test(s), false, s)
             }
             const line = (s) => historyHitsOf(s, LINE)
             assert.deepEqual([line('// 2026-10-10 審查 D 之結論'), line('// 以 npm run x 跑'), line('// 見 EXT-14')], [['日期', '帳本／審查代號'], ['執行端之指令'], ['帳本／審查代號']])
-            for (const s of ['// 起草 → 整合 → 審計 → 修訂 → 終審', "const at = '2026-10-05T10:00:00+08:00'"]) assert.deepEqual(line(s), [], s)
+            for (const s of ['// 起草 → 整合 → 審計 → 修訂 → 終審', 'const at = \'2026-10-05T10:00:00+08:00\'']) assert.deepEqual(line(s), [], s)
             assert.deepEqual([userTextHitsOf('見 EXT-14', USER), userTextHitsOf('以 standards holds 處置', USER), userTextHitsOf('以 requestRetry 重送', USER)], [['規則帳本代號'], ['執行端之指令'], []])
         })
 
@@ -894,6 +898,13 @@ describe('unit-extract-package', function() {
             const src = files().filter((f) => f.endsWith('.mjs')).map((f) => ({ file: f, strings: lexSource(readText(f) || '').strings }))
             assert.ok(src.reduce((n, d) => n + d.strings.length, 0) >= 4000, '字串字面過少(掃描空洞)')
             assert.deepEqual(userTextScanOf([...src, { file: 'README.md', strings: [readText('README.md') || ''] }], USER), [])
+        })
+
+        it('連續空白收成一格一律經抓取套件之 oneline(EXT-42):src/ 不自寫取代式', () => {
+            const files = sourceFiles().filter((f) => f.startsWith('src/'))
+            assert.ok(files.length >= 70, `前提:掃描 src/ 之 ${files.length} 檔`)
+            const HAND = '.replace(/\\s+/g, \' \')'
+            assert.deepEqual(files.filter((f) => (readText(f) || '').includes(HAND)), [])
         })
 
         it('判定小組未成立原因之字樣不寫字面(取摘要套件之字樣表 PANEL_WHY_LABELS;摘要、關聯、提煉同用):非測試原始碼不含舊字樣或字樣表之字面', () => {
@@ -919,7 +930,7 @@ describe('unit-extract-package', function() {
          * @type {Array}
          */
         const NAMED_EXCEPTIONS = Object.freeze([
-            { file: 'src/workflow/supportStockPass.mjs', token: "pass: 'stock'", why: '存量覆核寫入沿革之 pass 值(持久化值＝存量)' },
+            { file: 'src/workflow/supportStockPass.mjs', token: 'pass: \'stock\'', why: '存量覆核寫入沿革之 pass 值(持久化值＝存量)' },
         ])
         /**
          * 負對照夾具(隨包發布之 test/tools 中刻意帶領域詞者;整檔豁免中立掃描):檔 → 理由。豁免須仍有對象(該檔仍含領域詞,否則即不再是負對照、須移除)
@@ -963,8 +974,8 @@ describe('unit-extract-package', function() {
                 assert.ok(src.includes(x.token), `${x.file} 已不含 ${x.token}:具名例外過時,請移除`)
                 assert.ok(lexSource(src).code.includes(x.token), `${x.token}:須在程式行(註解不得以例外豁免)`)
             }
-            assert.deepEqual(hitsOfFile('src/workflow/supportStockPass.mjs', "pass: 'stock' 與 交易"), ['交易'])
-            assert.deepEqual(hitsOfFile('src/core/extractSettings.mjs', "pass: 'stock'"), ['stock'], '未列之檔不免')
+            assert.deepEqual(hitsOfFile('src/workflow/supportStockPass.mjs', 'pass: \'stock\' 與 交易'), ['交易'])
+            assert.deepEqual(hitsOfFile('src/core/extractSettings.mjs', 'pass: \'stock\''), ['stock'], '未列之檔不免')
         })
 
         it('非測試、非評分之原始碼(含註解、JSDoc 與字串;公開模組、三埠、入口)、隨包發布之 test/tools/*.mjs(負對照夾具除外)、package.json 與 README 不含領域詞彙(具名例外除外;bench/ 由 unit-extract-bench ⑥ 走訪掃描)', () => {
@@ -1033,14 +1044,14 @@ describe('unit-extract-package', function() {
 
         it('判準自檢:逐字同(去註解與空白後)之跨檔同名抓得到;本體不同者判非逐字同;取共用件之賦值(非箭頭／非 function)與同檔重名不算;巢狀只計函數型', () => {
             const files = [
-                { file: 'a.mjs', code: "import x from 'y'\nconst str = (v) => (typeof v === 'string' ? v.trim() : '') // 甲\nfunction f() {\n    const pick = (k) => k + 1\n    const n = 3\n}\n" },
-                { file: 'b.mjs', code: "const str = (v) =>  (typeof v === 'string' ? v.trim() : '')\nexport function g() {\n    const pick = (k) => k + 2\n    const call = callerOf(ai, {})\n    const n = 4\n}\n" },
-                { file: 'c.mjs', code: "const only = () => 1\nconst only2 = () => 1\nfunction h() {\n    const call = callerOf(ai)\n}\n" },
+                { file: 'a.mjs', code: 'import x from \'y\'\nconst str = (v) => (typeof v === \'string\' ? v.trim() : \'\') // 甲\nfunction f() {\n    const pick = (k) => k + 1\n    const n = 3\n}\n' },
+                { file: 'b.mjs', code: 'const str = (v) =>  (typeof v === \'string\' ? v.trim() : \'\')\nexport function g() {\n    const pick = (k) => k + 2\n    const call = callerOf(ai, {})\n    const n = 4\n}\n' },
+                { file: 'c.mjs', code: 'const only = () => 1\nconst only2 = () => 1\nfunction h() {\n    const call = callerOf(ai)\n}\n' },
             ]
             const got = sameNamesAcross(files)
             assert.deepEqual(got.map((x) => [x.name, x.same]), [['pick', false], ['str', true]], '逐字同之 str、非逐字同之 pick;call(取共用件之賦值)與 n(非函數)不算')
             assert.deepEqual(got.find((x) => x.name === 'str').locs, ['a.mjs:2', 'b.mjs:1'])
-            assert.deepEqual(declsOf("export const A = 1\nexport async function b() {}\n    const c = async (x) => x\n    function d(y) {}\n    let e = function () {}\n").map((d) => d.name), ['A', 'b', 'c', 'd', 'e'])
+            assert.deepEqual(declsOf('export const A = 1\nexport async function b() {}\n    const c = async (x) => x\n    function d(y) {}\n    let e = function () {}\n').map((d) => d.name), ['A', 'b', 'c', 'd', 'e'])
         })
 
         it('逐字同之跨檔同名＝0(同一規則一份:收斂為共用件,不各寫一份)', () => {
@@ -1068,8 +1079,8 @@ describe('unit-extract-package', function() {
                 { file: 'a', src: 'setConceptFold((s) => s.trim())' },
                 { file: 'b', src: 'const flow = createKnowledgeExtract({ workDir: w })' },
                 { file: 'c', src: 'after(() => setConceptFold(null))' },
-                { file: 'd', src: "setConceptFold(null, { aliases: { 甲: '乙' } })\nafter(() => resetConceptFold())" },
-                { file: 'e', src: "const s = 'setConceptFold((x) => x)、createExtractRuntime({})'" },
+                { file: 'd', src: 'setConceptFold(null, { aliases: { 甲: \'乙\' } })\nafter(() => resetConceptFold())' },
+                { file: 'e', src: 'const s = \'setConceptFold((x) => x)、createExtractRuntime({})\'' },
                 { file: 'f', src: 'buildTestExtractor(root)\nafter(() => resetConceptFold())' },
             ]
             assert.deepEqual(foldProblemsOf(docs).map((x) => x.split(':')[0]), ['a', 'b', 'c'])
@@ -1089,10 +1100,10 @@ describe('unit-extract-package', function() {
                 'test/api-extract-bench-ai.test.mjs': '專案外目錄之判準自檢樣本(不寫入)',
             })
             assert.deepEqual(tmpProblemsOf([
-                { file: 'x1', src: "const TMP = path.resolve(`test/_tmp/x-${process.pid}`)" },
-                { file: 'x2', src: "const TMP = path.join(DIR, '_tmp', 'y')" },
-                { file: 'x3', src: "before(() => { TMP = tmpRoot('z') })" },
-                { file: 'x4', src: "before(() => { TMP = tmpRoot('z') })\nafter(() => removeRoots([TMP]))" },
+                { file: 'x1', src: 'const TMP = path.resolve(`test/_tmp/x-${process.pid}`)' },
+                { file: 'x2', src: 'const TMP = path.join(DIR, \'_tmp\', \'y\')' },
+                { file: 'x3', src: 'before(() => { TMP = tmpRoot(\'z\') })' },
+                { file: 'x4', src: 'before(() => { TMP = tmpRoot(\'z\') })\nafter(() => removeRoots([TMP]))' },
             ]).map((x) => x.split(':')[0]), ['x1', 'x2', 'x3'])
             for (const f of Object.keys(EXEMPT)) assert.ok(fs.existsSync(`${ROOT}/${f}`), `例外之檔須存在:${f}`)
             assert.deepEqual(tmpProblemsOf(testDocs(), EXEMPT), [])

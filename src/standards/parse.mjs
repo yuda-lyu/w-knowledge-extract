@@ -7,7 +7,9 @@
 //   套回原稿,靜默變成空操作;模型偶會先回一段、再「更正如下」回完整一段,取第一個即拿到被模型自己作廢之那段。
 
 import JSON5 from 'json5'
+import isobj from 'wsemi/src/isobj.mjs'
 import { pickKeyedJson } from '../core/capturePackage.mjs'
+import { withoutProgramKeys } from '../core/textSafe.mjs'
 
 /**
  * 自文字中取出「含任一指定鍵」之 JSON 物件:由後往前取第一個 accept(obj) === true 者;未給 accept 或皆不過時取最後一個含鍵者
@@ -118,7 +120,7 @@ export const parseVerdicts = (s) => replyObjectOf(s, ['verdicts'], checkVerdicts
 
 /**
  * 差量之形狀正規化(不改語意):誤放在 ops 裡之「略過」移到 skipped(模型會輸出 {"op":"skipped",…},不移則以「未知操作」被拒);
- *   非物件之項丟棄並計數(dropped;呼叫端記 trace——不靜默)
+ *   非物件之項丟棄並計數(dropped;呼叫端記 trace——不靜默);底線起首之鍵為程式之加註(票、存疑、暫緩…),模型所給者一律剝除——程式之加註皆於其後加
  *
  * @param {Object} j 輸入 parseDraft 之產物
  * @returns {Object} 回傳 { ...j, ops, skipped, dropped:Integer }(新物件)
@@ -128,10 +130,11 @@ export const parseVerdicts = (s) => replyObjectOf(s, ['verdicts'], checkVerdicts
  * // => 1 [ { note: 'N2', reason: '離題' } ] 1
  */
 export function normalizeDelta(j) {
+    const d = withoutProgramKeys(isobj(j) ? j : {})
     const ops = []
-    const skipped = Array.isArray(j?.skipped) ? [...j.skipped] : []
+    const skipped = Array.isArray(d.skipped) ? d.skipped : []
     let dropped = 0
-    for (const o of Array.isArray(j?.ops) ? j.ops : []) {
+    for (const o of Array.isArray(d.ops) ? d.ops : []) {
         if (!o || typeof o !== 'object') {
             dropped++
             continue
@@ -143,7 +146,7 @@ export function normalizeDelta(j) {
         }
         ops.push(o)
     }
-    return { ...(j || {}), ops, skipped, dropped }
+    return { ...d, ops, skipped, dropped }
 }
 
 export default { replyObjectOf, parseDraft, parseAudit, parsePatch, parseVerdicts, checkDraft, checkAudit, checkPatch, checkVerdicts, normalizeDelta }

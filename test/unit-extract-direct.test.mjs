@@ -23,6 +23,7 @@ import { bodyHashOf } from '../src/stores/contentCache.mjs'
 import { RECHECK_REASONS, URGENT_RECHECK_REASONS } from '../src/standards/recheck.mjs'
 import { emptyState } from '../src/stores/coreState.mjs'
 import { applyDelta } from '../src/stores/coreDelta.mjs'
+import { assertCutAtChar } from './tools/extractKit.mjs'
 import { ISSUE_TYPES } from '../src/workflow/reviewGuards.mjs'
 import { numberSet } from '../src/core/summarizePackage.mjs'
 import { DELTA_OPS, CONSOLIDATE_OPS, TERMINAL_OPS } from '../src/WKnowledgeExtract.mjs'
@@ -230,11 +231,17 @@ describe('unit-extract-direct', function() {
         it('remapRefs:@ref 之單值欄、陣列欄、sides／sides_add 之 claims、文字中之〔@ref〕皆改寫;既有條目編號不動;回同一操作', () => {
             // 規則:remapRefs JSDoc「操作內之 '@ref' 改寫(含 sides／sides_add 之 claims 與文字中之〔@ref〕)」「回傳同一操作」「map:(ref) => 新 ref(不含 @)」
             const op = {
-                op: 'dispute_add', ref: 'd', question: '兩說何者成立',
-                id: '@x', into: 'C1', claims: ['@r1', 'C2'], from: ['@r2', 'C9'],
+                op: 'dispute_add',
+                ref: 'd',
+                question: '兩說何者成立',
+                id: '@x',
+                into: 'C1',
+                claims: ['@r1', 'C2'],
+                from: ['@r2', 'C9'],
                 sides: [{ position: '甲', claims: ['@r1', 'C3'] }, { position: '乙', claims: ['@r2'] }],
                 sides_add: [{ position: '丙', claims: ['@r1'] }],
-                text: '依〔@r2〕與〔C5〕', note: '見〔@r1〕與〔@r3〕',
+                text: '依〔@r2〕與〔C5〕',
+                note: '見〔@r1〕與〔@r3〕',
             }
             const seen = []
             const r = remapRefs(op, (x) => {
@@ -1046,9 +1053,18 @@ describe('unit-extract-direct', function() {
         it('refsOf:操作所引之同差量 ref(去 @;含 sides 之 claims 與文字中之〔@ref〕);既有條目編號不算;去重', () => {
             // 規則:refsOf 之 JSDoc「操作所引之同差量 ref(去 @;含 sides 之 claims 與文字中之〔@ref〕)」
             const op = {
-                op: 'dispute_add', id: '@a', into: 'C1', dispute: '@b', claims: ['@c', 'C2'], from: ['@d'],
-                sides: [{ position: '甲', claims: ['@e', 'C3'] }], sides_add: [{ position: '乙', claims: ['@f'] }],
-                text: '依〔@g〕與〔C5〕', question: '〔@h〕', note: '〔@a〕重複', critique: '〔@i〕',
+                op: 'dispute_add',
+                id: '@a',
+                into: 'C1',
+                dispute: '@b',
+                claims: ['@c', 'C2'],
+                from: ['@d'],
+                sides: [{ position: '甲', claims: ['@e', 'C3'] }],
+                sides_add: [{ position: '乙', claims: ['@f'] }],
+                text: '依〔@g〕與〔C5〕',
+                question: '〔@h〕',
+                note: '〔@a〕重複',
+                critique: '〔@i〕',
             }
             assert.deepEqual([...refsOf(op)].sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])
             assert.deepEqual(refsOf({ op: 'confirm', id: 'C1', sources: ['N1'] }), [])
@@ -1293,7 +1309,11 @@ describe('unit-extract-direct', function() {
         const RULES = '規則甲：材料沒有之數字不得寫入\n規則乙：結論相反者立爭議'
 
         const integrateCtx = () => ({
-            kb: KB, concept: '恆星演化', rulesText: RULES, batchCodes: ['N1', 'N2'], digestIndex: 'C1 恆星分類之索引行',
+            kb: KB,
+            concept: '恆星演化',
+            rulesText: RULES,
+            batchCodes: ['N1', 'N2'],
+            digestIndex: 'C1 恆星分類之索引行',
             cands: [
                 { seat: 1, ops: [addOp('a1_1', T1, { _seat: 1, _trial: '無本批出處' })], skipped: [{ note: 'N3', reason: '離題' }] },
                 { seat: 2, ops: [addOp('a2_1', T2, { _seat: 2, _suspectDup: 'C3' }), addOp('a2_2', T3, { _seat: 2 })], skipped: [] },
@@ -1301,20 +1321,27 @@ describe('unit-extract-direct', function() {
             votes: new Map([['a1_1', { votes: 2 }], ['a2_1', { votes: 2 }]]),
         })
         const auditCtx = () => ({
-            kb: KB, concept: '恆星演化', rulesText: RULES,
+            kb: KB,
+            concept: '恆星演化',
+            rulesText: RULES,
             ops: [addOp('a1_1', T1, { _votes: 2, _suspectDup: 'C3', _seat: 1, _via: ['a1_1'] })],
-            flags: ['旗標：數字未紮根'], missing: [addOp('a2_1', T3)], touched: 'C3 既有條目之全文',
+            flags: ['旗標：數字未紮根'],
+            missing: [addOp('a2_1', T3)],
+            touched: 'C3 既有條目之全文',
             batch: [{ code: 'N1', digest: 'N1 摘要全文' }],
         })
         const reviseCtx = () => ({
-            kb: KB, concept: '恆星演化', rulesText: RULES,
+            kb: KB,
+            concept: '恆星演化',
+            rulesText: RULES,
             ops: [addOp('a1_1', T1, { _seat: 1 }), { op: 'confirm', id: 'C1', sources: ['N1'], _oid: 'a2_1' }],
             issues: [
                 { k: 1, ref: 'a1_1', severity: '高', type: ISSUE_TYPES.offTopic, detail: '與本概念無直接關係', fix: '剔除該條' },
                 { k: 2, ref: 'C1', severity: '低', type: '其他', detail: '語氣過強' },
             ],
             fixable: { add: ['text', 'sources', 'zzfield'], confirm: ['sources'] },
-            touched: 'C1 既有條目之全文', batch: [{ code: 'N1', digest: 'N1 摘要全文' }],
+            touched: 'C1 既有條目之全文',
+            batch: [{ code: 'N1', digest: 'N1 摘要全文' }],
         })
         /** 操作行(自某章內文取以 _oid 起首之行)之 JSON 部分 */
         const opJsonOf = (sec, oid) => {
@@ -1442,12 +1469,17 @@ describe('unit-extract-direct', function() {
             for (const t of [ISSUE_TYPES.duplicate, ISSUE_TYPES.offTopic, ISSUE_TYPES.fabricated]) assert.ok(text.includes(t), `意見類型 ${t}`)
         })
 
-        it('buildAcceptAppendix:附錄不逾 2,000 字(意見過多時截斷);無意見無紀錄亦回文字', () => {
+        it('buildAcceptAppendix:附錄不逾 2,000 字(意見過多時截斷,不切斷代理對;EXT-42);無意見無紀錄亦回文字', async () => {
             // 規則:buildAcceptAppendix JSDoc「終審附錄(審計與修訂摘要,≤2,000 字)」
             const many = Array.from({ length: 200 }, (_, k) => ({ ref: `a1_${k}`, severity: '中', type: '其他', detail: `第 ${k} 條意見之細節說明文字` }))
             const text = buildAcceptAppendix({ issues: many, patchLog: many.map((x) => ({ ok: true, act: 'edit', ref: x.ref, why: '修正' })) })
             assert.ok(text.length <= 2000, `長度 ${text.length}`)
             assert.ok(text.includes('a1_0'), '截斷保留開頭')
+            await assertCutAtChar('附錄', (detail) => {
+                const cut = buildAcceptAppendix({ issues: [{ ref: 'a1_1', severity: '高', type: ISSUE_TYPES.offTopic, detail }] })
+                assert.ok(cut.endsWith('…'), '截斷者以刪節號結尾')
+                return cut.slice(0, -1)
+            }, 1990)
             const empty = buildAcceptAppendix({})
             assert.equal(typeof empty, 'string')
             assert.ok(empty.includes('keep') && !empty.includes('undefined'))
@@ -1505,6 +1537,10 @@ describe('unit-extract-direct', function() {
             const base = h(BODY)
             assert.equal(h(BODY.replace('約 11 年', '約  11\t年')), base)
             assert.equal(h(BODY.replace('## 核心知識\n\n', '## 核心知識\n\n\n\n')), base)
+            assert.equal(h(BODY.replace('約 11 年', '約\u{3000}11\u{00A0}年')), base, '全形空格、不換行空格')
+            // 全文入雜湊(不截):逾 200 字之後之改動亦改變雜湊
+            const long = (tail) => h(BODY.replace('約 11 年', `${'長'.repeat(250)}${tail}`))
+            assert.notEqual(long('甲'), long('乙'))
         })
     })
 

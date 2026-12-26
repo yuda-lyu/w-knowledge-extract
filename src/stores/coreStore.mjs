@@ -6,6 +6,9 @@
 //   (regen)與分身併入(merged)才連 .prev 一併封存(否則其後首次寫入前狀態檔若損壞,會自舊版 .prev「還原」出被打掉之核心)。
 // 【四態分流表只一份】loadUsable 把 ok／recovered／missing／corrupt／foreign／error 分流為可讀、可寫兩個旗標(附原因);消費者只讀旗標,
 //   不各自判 status——recovered(由上一版讀出而尚未修復)可讀不可寫,寫入消費者拒並指引跑提煉段之維護(隔離、落盤修復)。
+// 【寫入次序:正本先、.prev 後】正本寫入失敗者磁碟內容不變;正本已寫即已提交,其後 .prev 寫入失敗者只告警(opt.log)而不算失敗——
+//   先寫 .prev 者,正本改名失敗時兩份皆為現版,唯一之舊版即失。依賴處與各自之行為見 sgud/rule/rulebook_provenance.md。
+// 【讀不到不等於沒有】正本缺或壞而 .prev 暫時讀不到者為 error(下輪再讀),不當成沒有上一版。
 // 【CAS】管線載入狀態後、寫回之前,若維運工具(regenCore 封存、安裝方之實驗台)動了同一檔,後寫者會蓋掉對方;
 //   寫前重讀磁碟上之寫入序號(rev),與載入時不同即中止——不需改維運工具之呼叫介面,亦涵蓋「鎖被停用之第二實例」。
 //   比 rev 不比 version:只落帳(略過、逾限標已用)之寫入不升知識版本,比 version 會看不見。
@@ -15,8 +18,8 @@
 import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
-import { writeFileAtomic } from '../core/capturePackage.mjs'
-import { sha1 } from '../core/capturePackage.mjs'
+import { oneline, sha1, writeFileAtomic } from '../core/capturePackage.mjs'
+import { lineLogOf, wellFormedOf } from '../core/textSafe.mjs'
 import { normalizeState, FOREIGN_STATE_CODE } from './coreState.mjs'
 
 /** 封存之標記(檔名後綴 .<標記>-<時刻>):壞檔隔離 corrupt、打掉重練 regen、分身併入 merged、回退(被回退之版本之副本)rollback */
@@ -74,6 +77,7 @@ export function coreAuxDirs(dirs) {
  *   壞檔時自同一處之上一版還原
  *
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 coreState、core、state)
+ * @param {Object} [o={}] 輸入 { log? }(同 createCoreStore)
  * @returns {Object} 回傳 createCoreStore 之存取器
  * @example
  * need test in nodejs.
@@ -81,9 +85,9 @@ export function coreAuxDirs(dirs) {
  * const store = coreStoreOf(dirs)
  * const { state } = await store.loadUsable(coreId)
  */
-export function coreStoreOf(dirs) {
+export function coreStoreOf(dirs, o = {}) {
     const aux = coreAuxDirs(dirs)
-    return createCoreStore({ dir: coreStateDirOf(dirs), prevDir: aux.prev, archiveDir: aux.archive })
+    return createCoreStore({ dir: coreStateDirOf(dirs), prevDir: aux.prev, archiveDir: aux.archive, log: o?.log })
 }
 
 /**
@@ -121,6 +125,7 @@ export function mdHashOf(text) {
  * @param {String} opt.dir 輸入狀態檔目錄(檔名 <coreId>.state.json)
  * @param {String} [opt.prevDir] 輸入上一版之目錄(檔名 <coreId>.state.prev.json)，預設同 dir
  * @param {String} [opt.archiveDir] 輸入隔離與封存檔之目錄(壞檔、regenCore、分身)，預設同 dir
+ * @param {Object} [opt.log] 輸入日誌(取 warn):狀態已寫入而上一版未能更新時告警(寫入仍算完成);未給不告警
  * @returns {Object} 回傳 { dir, prevDir, fileOf, prevOf, load, loadUsable, loadPrev, diskRev, save, quarantine, archive, snapshot, guardManualEdit }
  * @throws {Error} opt.dir 非有效字串時拋出
  * @example
@@ -134,6 +139,7 @@ export function createCoreStore(opt) {
     const dir = opt.dir
     const prevDir = isestr(opt.prevDir) ? opt.prevDir : dir
     const archiveDir = isestr(opt.archiveDir) ? opt.archiveDir : dir
+    const log = lineLogOf(opt.log || { warn: () => {} })
     const fileOf = (coreId) => path.join(dir, `${coreId}.state.json`)
     const prevOf = (coreId) => path.join(prevDir, `${coreId}.state.prev.json`)
 
@@ -141,7 +147,8 @@ export function createCoreStore(opt) {
      * 讀單一狀態檔並分流
      *
      * @param {String} file 輸入檔案路徑
-     * @returns {Object} 回傳 { status:'missing'|'ok'|'corrupt'|'foreign'(非本格式版本)|'error', state?, text?, error? }
+     * @returns {Object} 回傳 { status:'missing'|'ok'|'corrupt'|'foreign'(非本格式版本)|'error', state?, text?, mended?:Boolean(ok 而有半個字元於載入時補正——
+     *   磁碟仍為原樣,維護據以寫回一次), error? }
      */
     function readFile(file) {
         let text
@@ -159,7 +166,7 @@ export function createCoreStore(opt) {
             return { status: 'corrupt', error: `JSON 解析失敗：${e.message}` }
         }
         try {
-            return { status: 'ok', state: normalizeState(raw), text }
+            return { status: 'ok', state: normalizeState(raw), text, mended: wellFormedOf(raw) !== raw }
         }
         catch (e) {
             // 非本格式版本之狀態檔:不當壞檔(不隔離、不以 .prev 覆蓋),由呼叫端記 ERROR 並跳過——本套件不轉換他種格式
@@ -169,7 +176,7 @@ export function createCoreStore(opt) {
 
     /**
      * 載入狀態:壞檔或缺檔 → 試 .prev,救得回者 recovered(呼叫端須修復:壞檔先隔離、再以之落盤;lost 標記缺檔——隔離無對象、訊息不同);
-     *   缺檔而無 .prev → missing(新核心自空起步;有記錄者由呼叫端拒);壞檔而無 .prev → corrupt
+     *   缺檔而無 .prev → missing(新核心自空起步;有記錄者由呼叫端拒);壞檔而無 .prev → corrupt;.prev 在而讀不到 → error(不當成沒有上一版)
      *
      * @param {String} coreId 輸入核心 id
      * @returns {Object} 回傳 { status:'missing'|'ok'|'recovered'|'corrupt'|'foreign'|'error', state?, error?, lost?:Boolean(recovered 且主檔缺) }
@@ -179,7 +186,7 @@ export function createCoreStore(opt) {
         if (r.status === 'ok' || r.status === 'foreign' || r.status === 'error') return r
         const p = readFile(prevOf(coreId))
         if (p.status === 'ok') return { status: 'recovered', state: p.state, error: r.status === 'corrupt' ? r.error : '狀態檔遺失', lost: r.status === 'missing' }
-        return r
+        return p.status === 'error' ? { status: 'error', error: `上一版讀取失敗：${p.error}` } : r
     }
 
     /**
@@ -221,13 +228,13 @@ export function createCoreStore(opt) {
     }
 
     /**
-     * 寫回狀態(CAS:磁碟 rev 須等於 expectRev,缺檔對應 null);寫前把現存檔存為 .prev;原子寫、不退回覆寫;寫出者 rev＋1
+     * 寫回狀態(CAS:磁碟 rev 須等於 expectRev,缺檔對應 null):原子寫、不退回覆寫;寫出者 rev＋1;寫成後把原內容存為 .prev(寫不進者告警,不拋)
      *
      * @param {String} coreId 輸入核心 id
      * @param {Object} state 輸入狀態
      * @param {Object} o 輸入 { expectRev:Number|null }(載入時之 rev；新建或匯入者為 null)
      * @returns {Object} 回傳寫出之狀態(rev 已＋1)
-     * @throws {Error} CAS 不符(他處改動)或寫檔失敗時拋出(磁碟內容不變)
+     * @throws {Error} CAS 不符(他處改動)或狀態檔寫入失敗時拋出(磁碟內容不變)
      */
     function save(coreId, state, o = {}) {
         const file = fileOf(coreId)
@@ -238,8 +245,16 @@ export function createCoreStore(opt) {
             throw new Error(`核心狀態已被他處改動（載入時 rev ${expect ?? '無檔'}、磁碟現為 ${Number.isNaN(curRev) ? '無法讀取' : (curRev ?? '無檔')}），本次不寫入：${file}`)
         }
         const next = { ...state, rev: nextRevOf(expect, state) }
-        if (cur.status === 'ok') writeFileAtomic(prevOf(coreId), cur.text)
         writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`)
+        if (cur.status === 'ok') {
+            try {
+                writeFileAtomic(prevOf(coreId), cur.text)
+            }
+            catch (e) {
+                // 已提交:上一版維持更早之一份,只告警
+                log.warn(`提煉維護失敗[${state.concept || coreId}]：狀態已寫入而上一版（.prev）未能更新，上一版維持更早之一份：${oneline(e?.message, 160)}`)
+            }
+        }
         return next
     }
 

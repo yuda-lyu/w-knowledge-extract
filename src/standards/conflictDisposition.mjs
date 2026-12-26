@@ -15,6 +15,7 @@
 
 import { OFFTOPIC_REASON, TERMINAL_SET, withdrawnOf } from '../stores/coreState.mjs'
 import { textValueOf as str } from '../core/capturePackage.mjs'
+import { intakeLineOf } from '../core/textSafe.mjs'
 
 // 陣列之文字值(非陣列者為空——與抓取 textListOf 之差:單值不收;判定只認狀態之陣列欄)
 const arrayTexts = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
@@ -23,7 +24,7 @@ const arrayTexts = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
 export const CONFLICT_DISPOSITIONS = ['立爭議', '併入爭議', 'contested', 'supersede', 'revise', '非對立', '離題']
 
 /**
- * 宣告之正規化:{ edge(R 編號), disposition(在清單內), reason };不合者丟棄
+ * 宣告之正規化:{ edge(R 編號), disposition(在清單內), reason(單列;入待判之理由) };不合者丟棄
  *
  * @param {*} list 輸入起草輸出之 conflicts
  * @returns {Array} 回傳 [{ edge, disposition, reason }]
@@ -34,7 +35,7 @@ export const CONFLICT_DISPOSITIONS = ['立爭議', '併入爭議', 'contested', 
 export function normalizeConflictDecl(list) {
     return (Array.isArray(list) ? list : [])
         .filter((x) => x && typeof x === 'object')
-        .map((x) => ({ edge: str(x.edge).toUpperCase(), disposition: str(x.disposition), reason: str(x.reason).slice(0, 300) }))
+        .map((x) => ({ edge: str(x.edge).toUpperCase(), disposition: str(x.disposition), reason: intakeLineOf(str(x.reason), 300) }))
         .filter((x) => /^R\d+$/.test(x.edge) && CONFLICT_DISPOSITIONS.includes(x.disposition))
 }
 

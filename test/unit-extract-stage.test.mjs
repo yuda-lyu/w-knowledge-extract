@@ -18,12 +18,10 @@ import { createRelateDomain } from '../src/core/relatePackage.mjs'
 import { SYNONYM_LEDGER_KEY } from '../src/stages/synonymStep.mjs'
 import { resolveExtractSettings } from '../src/core/extractSettings.mjs'
 import { writeMd, readMd } from '../src/core/summarizePackage.mjs'
-import { slugify, acquireLock } from '../src/core/capturePackage.mjs'
+import { slugify, acquireLock, defineMw, putHold } from '../src/core/capturePackage.mjs'
 import { checkInvariants, emptyState, STATE_VERSION, withdrawSources } from '../src/stores/coreState.mjs'
-import { createCoreStore } from '../src/stores/coreStore.mjs'
+import { createCoreStore, mdHashOf } from '../src/stores/coreStore.mjs'
 import { EXTRACT_HOLD_NEXT, EXTRACT_API_HINT, HOLD_UNDO_HOW, HOLD_STALE_HOW_PREFIX } from '../src/stores/extractHolds.mjs'
-import { defineMw } from '../src/core/capturePackage.mjs'
-import { putHold } from '../src/core/capturePackage.mjs'
 import { reviveClaims } from '../src/ops/reviveClaims.mjs'
 import { regenCore } from '../src/ops/regenCore.mjs'
 import { stockNeedsOf } from '../src/standards/supportStock.mjs'
@@ -31,7 +29,7 @@ import { createContentCache } from '../src/stores/contentCache.mjs'
 import { CONTENT_CACHE_FILE } from '../src/stores/extractFiles.mjs'
 import {
     clock, fixedClock, recLog, has, readState, ledgerOf, seedCore, SEATS, ANN, batchOf, codesIn, acceptOps, keepAll, verdictOn, auditHigh, draftAll, onlyFirst, doubtOn, cover,
-    scriptAi, noteRow, mkEnvIn, addNotes, runStage,
+    scriptAi, noteRow, mkEnvIn, addNotes, runStage
 } from './tools/extractKit.mjs'
 
 let TMP = ''
@@ -330,6 +328,36 @@ describe('unit-extract-stage', function() {
         assert.equal((await env.stores.cores.get(rec.id)).rev, 1)
         assert.ok(has(log, /^WARN 提煉投影補正\[配對交易\]/))
         assert.equal(fs.readdirSync(`${env.dirs.state}/core/dirty`).length, 0)
+    })
+
+    it('狀態含換行而 md 為壓行前之版型 → 首次維護重寫投影一次(假章與參數表之「／」改正):rev 加 1、version 不變、不呼叫 AI、不誤報手改;次輪不變', async () => {
+        const env = mkEnv(['w1', 'w2', 'w3'].map((id) => ({ id, concepts: ['壓行'] })))
+        const draft = (p) => ({ skipped: [], ops: [...draftAll(p).ops, { op: 'param_add', name: 'k|x', value: '1', conditions: '樣本內', sources: ['N1'], ...ANN }] })
+        await runStage(env, scriptAi({ draft }))
+        const rec = (await env.stores.cores.select())[0]
+        const file = `${env.dirs.coreState}/${rec.id}.state.json`
+        const manual = `${env.dirs.state}/core/manual`
+        const idle = async () => {
+            const ai = scriptAi({ draft: 'fail' })
+            const { report, log } = await runStage(env, ai)
+            assert.deepEqual([ai.calls.length, report.detail.maintainFailed, has(log, /提煉手改另存/), fs.existsSync(manual) && fs.readdirSync(manual).length > 0], [0, 0, false, false])
+            const st = readState(env, rec.id)
+            return { projected: report.detail.projected, rev: st.rev, version: st.version, md: fs.readFileSync(rec.file, 'utf8') }
+        }
+        // 狀態:條件含換行與二級標題之字樣;參數名含直線
+        const st = readState(env, rec.id)
+        st.claims[0].conditions = ['甲\n## 假']
+        fs.writeFileSync(file, JSON.stringify(st), 'utf8')
+        const now = await idle()
+        assert.ok(now.md.includes('甲 ## 假') && now.md.includes('| k\\|x |') && !/^## 假$/m.test(now.md), now.md)
+        // 壓行前之版型:同一狀態而條件照印換行、直線以全形「／」代之;狀態記其渲染雜湊
+        const old = now.md.replace('甲 ## 假', '甲\n## 假').replace('| k\\|x |', '| k／x |')
+        fs.writeFileSync(rec.file, old, 'utf8')
+        const s0 = readState(env, rec.id)
+        s0.renderHashes = [mdHashOf(old)]
+        fs.writeFileSync(file, JSON.stringify(s0), 'utf8')
+        assert.deepEqual(await idle(), { projected: 1, rev: s0.rev + 1, version: s0.version, md: now.md })
+        assert.deepEqual(await idle(), { projected: 0, rev: s0.rev + 1, version: s0.version, md: now.md }, '次輪不再改')
     })
 
     it('CAS:載入後狀態被他處改動 → 不寫入、不寫投影、記 ERROR', async () => {
@@ -1035,10 +1063,12 @@ describe('unit-extract-stage', function() {
             return env
         }
         /** 覆核替身:依斷言開頭回裁決(by:{ 開頭: 裁決 });其餘 supported */
-        const ck = (by = {}) => (p) => ({ checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
-            const hit = Object.keys(by).find((k) => m[2].startsWith(k))
-            return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
-        }) })
+        const ck = (by = {}) => (p) => ({
+            checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
+                const hit = Object.keys(by).find((k) => m[2].startsWith(k))
+                return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
+            })
+        })
         const seed = async (env) => {
             await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
             return (await env.stores.cores.select())[0]
@@ -1119,10 +1149,12 @@ describe('unit-extract-stage', function() {
         env.stores.checks = memStore([])
         env.settings.extract.standards.ai = { first: { use: 'ck1' }, second: { use: 'ck2' }, third: { use: 'ck3' } }
         /** 覆核替身:依斷言開頭回裁決(by:{ 開頭: 裁決 });其餘 supported */
-        const ck = (by = {}) => (p) => ({ checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
-            const hit = Object.keys(by).find((k) => m[2].startsWith(k))
-            return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
-        }) })
+        const ck = (by = {}) => (p) => ({
+            checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
+                const hit = Object.keys(by).find((k) => m[2].startsWith(k))
+                return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
+            })
+        })
         await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
         const rec = (await env.stores.cores.select())[0]
         env.settings.extract.standards.supportStock.perRun = 10
@@ -1250,10 +1282,12 @@ describe('unit-extract-stage', function() {
         env.stores.holds = memStore([])
         env.stores.checks = memStore([])
         env.settings.extract.standards.ai = { first: { use: 'ck1' }, second: { use: 'ck2' }, third: { use: 'ck3' } }
-        const ck = (by = {}) => (p) => ({ checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
-            const hit = Object.keys(by).find((k) => m[2].startsWith(k))
-            return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
-        }) })
+        const ck = (by = {}) => (p) => ({
+            checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
+                const hit = Object.keys(by).find((k) => m[2].startsWith(k))
+                return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
+            })
+        })
         await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
         const rec = (await env.stores.cores.select())[0]
         env.settings.extract.standards.supportStock.perRun = 10
@@ -1271,7 +1305,7 @@ describe('unit-extract-stage', function() {
         const s2 = readState(env, rec.id)
         assert.deepEqual([s2.claims.find((c) => c.id === q2.id).status, s2.claims.find((c) => c.id === q3.id).status], ['active', 'retracted'])
         // 續作:主張已 active 而紀錄為使用者裁示(模擬前次於落盤後、結案前中斷:待判仍開)→ 只結案待判
-        await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '前次未結之待判', next: 'n', owner: 'user' }, '2026-10-03T06:00:00+08:00')
+        await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '前次未結之待判', next: 'n', owner: 'user' }, '2026-10-02T06:00:00+08:00')
         const again = await reviveClaims(deps, { core: rec.id, ids: [q2.id], by: '王小明', ruling: '原文支持' })
         assert.deepEqual([again.ok, again.revived, again.resumed, again.holdsResolved, again.errors], [true, [], [q2.id], [`claim:${rec.id}:${q2.id}:ES9`], []], '「主張已 active 且檢核紀錄 seats 為 user 者,跳過寫入、只結案待判」')
         assert.equal(readState(env, rec.id).rev, s2.rev, '續作不落盤')
@@ -1283,6 +1317,7 @@ describe('unit-extract-stage', function() {
         const held = acquireLock(lockFile)
         const locked = await reviveClaims(deps, { core: rec.id, ids: [q3.id], by: '王小明', ruling: 'r', lockFile })
         assert.deepEqual([locked.ok, locked.locked, readState(env, rec.id).rev], [false, true, s2.rev])
+        assert.match(locked.errors[0].why, /^管線執行中，未還原：./, '寫明持鎖者')
         held.release()
     })
 

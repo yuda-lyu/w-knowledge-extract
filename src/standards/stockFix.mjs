@@ -31,14 +31,16 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { strOf, STATUS, noteDocIdOf, jsonClone as clone } from '../core/capturePackage.mjs'
+import {
+    strOf, STATUS, noteDocIdOf, jsonClone as clone,
+    holdKey, stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, stockErrorOf,
+    holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems, msOfTimeTZParam
+} from '../core/capturePackage.mjs'
+import { intakeStoresOf } from '../core/textSafe.mjs'
+import { strictReader, boolOf, countOf, estrOf, strListOf } from '../core/extractOptions.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
 import { readMd } from '../core/summarizePackage.mjs'
 import { EXTRACT_LEDGER_SHAPES, readLedgerJson, saveLedgerJson } from '../stores/extractFiles.mjs'
-import {
-    holdKey, stockLedgerFileOf, stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, stockErrorOf,
-    holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems, msOfTimeTZParam,
-} from '../core/capturePackage.mjs'
 import { createMaterialReader } from '../core/relatePackage.mjs'
 import { CORE_FIX_STDS, coreFixOf, stateFingerprintOf } from './coreStockFix.mjs'
 import { es5CtxOf, checkCore } from './coreStandards.mjs'
@@ -60,6 +62,10 @@ export { CORE_FIX_STDS }
  */
 export const STOCK_STDS = EXTRACT_AUDITED_STANDARD_IDS
 
+/** 預演、套用、回退可給之選項鍵 */
+const PLAN_OPT_KEYS = Object.freeze(['stds', 'ids', 'limit', 'material', 'at'])
+const APPLY_OPT_KEYS = Object.freeze(['material', 'at', 'stamp', 'ledgerFile', 'onRow'])
+const UNDO_OPT_KEYS = Object.freeze(['at', 'ledgerFile', 'acceptCurrent'])
 
 /**
  * 是否為本模組之帳列:核心列(標準皆為本模組可處置者)、核心物件之待判列與結案列(以登錄鍵前綴 core: 認,不限標準)
@@ -95,7 +101,10 @@ async function judgeBaseOf(deps, material) {
     const noteById = new Map(notes.map((n) => [n.id, n]))
     const d = deps?.domain || {}
     return {
-        limits: d.limits, evidence: d.evidence, weakEvidence: d.weakEvidence, docIdOf: (nid) => noteDocIdOf(noteById.get(nid)) || null,
+        limits: d.limits,
+        evidence: d.evidence,
+        weakEvidence: d.weakEvidence,
+        docIdOf: (nid) => noteDocIdOf(noteById.get(nid)) || null,
         ...(material ? { contentOf: createMaterialReader({ notes, noteById, useMaterial: true, materialOf: null, onNote: null, textOf: extractMaterialOf }) } : {}),
     }
 }
@@ -121,8 +130,8 @@ async function es5Of(deps, where) {
  * @param {Object} deps 輸入 { stores:{ notes, cores, relations?(ES5), holds?(使用者豁免、已登錄之待判) }, dirs, domain(提煉 domain), relateDomain?(ES5), clock?,
  *   locale?(語言設定;ES3 之判定與修正依之,未給＝臺灣正體) }
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Array} [opt.stds] 輸入只處置這些標準(STOCK_STDS 之子集;未給或空陣列＝全部;其他 id 略過;可修者只有 CORE_FIX_STDS,其餘之違反列修不了)
- * @param {Array} [opt.ids] 輸入只處置這些核心 id
+ * @param {Array} [opt.stds] 輸入只處置這些標準(STOCK_STDS 之子集;未給＝全部,空陣列＝一項都不選;其他 id 略過;可修者只有 CORE_FIX_STDS,其餘之違反列修不了)
+ * @param {Array} [opt.ids] 輸入只處置這些核心 id(未給＝全部,空陣列＝一個都不選)
  * @param {Integer} [opt.limit] 輸入每種修正之標準組合至多幾個核心(正整數;依掃描之序;修不了者照列)
  * @param {Boolean} [opt.material=false] 輸入是否讀出處材料(ES2／ES16 之數字紮根須讀之;大庫耗時)
  * @param {String} [opt.at] 輸入預演時刻 ISO(預設 clock.iso8() 或現在;修正之沿革時刻)
@@ -131,7 +140,8 @@ async function es5Of(deps, where) {
  *   resolvable:[{ key, id(核心 id), std }](已不再違反之未結登錄;套用時結案),
  *   unreadable:[{ id(核心 id), status, why }](狀態檔讀不了或尚未修復而進不了計畫;不登錄待判——由提煉段之維護修復),
  *   counts:{ violations:{ 標準: 掃描之違反數 }, items, unfixable, resolvable, unreadable, fixes:{ 標準: 核心數 } } }
- * @throws {Error} deps.stores 缺 notes／cores 之 select、缺 dirs、domain,或範圍含 ES5 而缺 relations、relateDomain 時拋出
+ * @throws {Error} deps.stores 缺 notes／cores 之 select、缺 dirs、domain,或範圍含 ES5 而缺 relations、relateDomain 時拋出;opt 給了而非一般物件、含不認得之鍵、
+ *   stds／ids／limit／material 給了而無效(訊息「invalid opt.<鍵>: must be <種類>」)時拋出(任何讀取之前)
  * @example
  * need test in nodejs.
  *
@@ -139,10 +149,12 @@ async function es5Of(deps, where) {
  * console.log(plan.items.map((x) => x.id), plan.unfixable)
  */
 export async function planCoreStockFix(deps, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const stds = [...new Set((isarr(opt.stds) && opt.stds.length ? opt.stds : STOCK_STDS).filter((s) => STOCK_STDS.includes(s)))]
-    const ids = isarr(opt.ids) && opt.ids.length ? new Set(opt.ids.map(strOf)) : null
-    const limit = Number.isInteger(opt.limit) && opt.limit > 0 ? opt.limit : Infinity
+    const rd = strictReader('planCoreStockFix', opt, 'opt', PLAN_OPT_KEYS)
+    const stds = [...new Set((strListOf(rd, 'stds') ?? STOCK_STDS).filter((s) => STOCK_STDS.includes(s)))]
+    const idList = strListOf(rd, 'ids')
+    const ids = idList ? new Set(idList.map(strOf)) : null
+    const limit = countOf(rd, 'limit', Infinity)
+    const material = boolOf(rd, 'material', false)
     const at = stockAtOf(deps, opt)
     const items = []
     const unfixable = []
@@ -151,10 +163,10 @@ export async function planCoreStockFix(deps, opt = {}) {
     const violations = {}
     const fixes = {}
     const done = () => ({ at, stds, ids: ids ? [...ids] : null, items, unfixable, resolvable, unreadable, counts: { violations, items: items.length, unfixable: unfixable.length, resolvable: resolvable.length, unreadable: unreadable.length, fixes } })
-    if (!stds.length) return done()
+    if (!stds.length || ids?.size === 0) return done()
 
     // 掃描(與每輪掃描同一判定;預設不讀材料——ES2／ES16 之數字紮根要求 opt.material 才判)
-    const audit = await auditExtractStandards(deps, { only: stds, material: opt.material === true })
+    const audit = await auditExtractStandards(deps, { only: stds, material })
     const byCore = new Map()
     // 有違反或未能判定(含狀態檔讀不了)之核心:其未結登錄不可視為已不再違反
     const unclean = new Map(stds.map((s) => [s, new Set()]))
@@ -171,7 +183,7 @@ export async function planCoreStockFix(deps, opt = {}) {
     }
     const store = coreStoreOf(deps.dirs)
     const es5 = stds.includes('ES5') && (byCore.size || isfun(deps.stores?.holds?.select)) ? await es5Of(deps, 'planCoreStockFix') : {}
-    const judgeCtx = { locale: deps.locale, ...(stds.some((s) => !CORE_FIX_STDS.includes(s)) ? await judgeBaseOf(deps, opt.material === true) : {}), ...es5 }
+    const judgeCtx = { locale: deps.locale, ...(stds.some((s) => !CORE_FIX_STDS.includes(s)) ? await judgeBaseOf(deps, material) : {}), ...es5 }
     const perKey = {}
     for (const [cid, vs] of byCore) {
         const lu = store.loadUsable(cid)
@@ -233,7 +245,7 @@ export async function planCoreStockFix(deps, opt = {}) {
  *   applied:[{ id, stds }], held:[{ key, id, std }], alreadyHeld:Array(已有未結或已豁免之登錄鍵), resolved:Array(結案之登錄鍵),
  *   stale:Array(現值已不須處置之核心 id), errors:[{ id, object, error }], ledgerFile }
  * @throws {Error} 處置帳之路徑皆未給、處置時刻(opt.at 或時鐘值)非帶時差之時刻字串(invalid …)或其待判期限超出年份 0000～9999(RangeError)、
- *   opt.stamp 非 14 碼字串時拋出(任何讀寫前,不改寫任何資料)
+ *   opt.stamp 非 14 碼字串、opt 給了而非一般物件、含不認得之鍵、material／ledgerFile 給了而無效時拋出(任何讀寫前,不改寫任何資料)
  * @example
  * need test in nodejs.
  *
@@ -241,8 +253,10 @@ export async function planCoreStockFix(deps, opt = {}) {
  * console.log(r.applied, r.held)
  */
 export async function applyCoreStockFix(deps, plan, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const ledgerFile = stockLedgerFileOf(deps, opt, 'applyCoreStockFix')
+    const rd = strictReader('applyCoreStockFix', opt, 'opt', APPLY_OPT_KEYS)
+    opt = opt ?? {}
+    const material = boolOf(rd, 'material', false)
+    const ledgerFile = stockLedgerFileOf(deps, { ledgerFile: estrOf(rd, 'ledgerFile') }, 'applyCoreStockFix')
     // 處置時刻須帶時差,且於任何讀寫之前驗:待判期限(修不了之登錄)在最後一段才算,不合者若到該處才拋,前面之核心已改寫、結案已落地。
     //   opt.at 給了而不合即拋;未給依 stockAtOf 取 deps.clock.iso8()(回空值者取現在;其餘同判準)或現在。opt.at 只取一次:驗的值即用的值
     const optAt = opt.at
@@ -252,7 +266,7 @@ export async function applyCoreStockFix(deps, plan, opt = {}) {
     extractHoldDeadlineOf(at) // 期限超出年份 0000～9999 者亦於寫入前拋
     // 產出鏈(不呼叫 AI 之確定性寫入;stage standards-fix):任何寫入前先組(stamp 不合即拋,不留半套);輪次外之維運入口未給 opt.stamp 即 null
     const produced = standardsFixProducedOf({ stamp: opt.stamp ?? null, at })
-    const stores = deps?.stores || {}
+    const stores = intakeStoresOf(deps?.stores)
     // 寫列器開 seq:先記之核心列與其作廢列、同核心之待判列於同一次套用可並存,作廢列以 seq 精確對應
     const { log, rows } = stockLedgerWriter(ledgerFile, at, { onRow: opt.onRow, seq: true })
     const counts = {}
@@ -274,7 +288,7 @@ export async function applyCoreStockFix(deps, plan, opt = {}) {
     const needEs5 = items.some((x) => (x.stds || []).includes('ES5')) || unfix.some((u) => strOf(u.std) === 'ES5') || resolvable.some((x) => strOf(x.std) === 'ES5')
     const es5 = needEs5 ? await es5Of(deps, 'applyCoreStockFix') : {}
     const needBase = [...unfix, ...resolvable].some((x) => !CORE_FIX_STDS.includes(strOf(x.std)))
-    const judgeCtx = { locale: deps.locale, ...(needBase ? await judgeBaseOf(deps, opt.material === true) : {}), ...es5 }
+    const judgeCtx = { locale: deps.locale, ...(needBase ? await judgeBaseOf(deps, material) : {}), ...es5 }
 
     // 核心:逐件以現值重算、先記帳列再寫(同一落盤路徑);寫入失敗而狀態未變者附寫作廢列
     if (items.length) {
@@ -396,7 +410,15 @@ export async function verifyCoreStockChain(deps, rows) {
     let snapCorrupt = ''
     // 斷言為純讀:快照壞了不隔離(唯讀讀法),列為問題
     const snapOf = () => {
-        if (snap === undefined) snap = readLedgerJson(path.join(deps.dirs.state, EDGE_SEEN_FILE), { shape: EXTRACT_LEDGER_SHAPES.edgeSeen, quarantine: false, onCorrupt: (i) => { snapCorrupt = strOf(i.error) } })
+        if (snap === undefined) {
+            snap = readLedgerJson(path.join(deps.dirs.state, EDGE_SEEN_FILE), {
+                shape: EXTRACT_LEDGER_SHAPES.edgeSeen,
+                quarantine: false,
+                onCorrupt: (i) => {
+                    snapCorrupt = strOf(i.error)
+                }
+            })
+        }
         return snap
     }
     let checked = 0
@@ -472,7 +494,7 @@ export function readCoreStockLedger(file, opt = {}) {
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑(未給為 deps.dirs.state 下之 STOCK_LEDGER_FILE)
  * @param {Boolean} [opt.acceptCurrent=false] 輸入衝突之核心列是否接受現值(記取代列 { accepted:'current', units }、不寫值)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { at, restored:Integer, accepted:Integer, conflicts:[{ id, object:'core', units }], errors:[{ id, object, error }] }
- * @throws {Error} 處置帳之路徑皆未給時拋出
+ * @throws {Error} 處置帳之路徑皆未給、opt 給了而非一般物件、含不認得之鍵、ledgerFile／acceptCurrent 給了而無效時拋出(任何讀寫前)
  * @example
  * need test in nodejs.
  *
@@ -481,8 +503,9 @@ export function readCoreStockLedger(file, opt = {}) {
  * console.log(rb.restored, rb.errors)
  */
 export async function rollbackCoreStockFix(deps, rows, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const ledgerFile = stockLedgerFileOf(deps, opt, 'rollbackCoreStockFix')
+    const rd = strictReader('rollbackCoreStockFix', opt, 'opt', UNDO_OPT_KEYS)
+    const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
+    const ledgerFile = stockLedgerFileOf(deps, { ledgerFile: estrOf(rd, 'ledgerFile') }, 'rollbackCoreStockFix')
     const at = stockAtOf(deps, opt)
     const stores = deps?.stores || {}
     const mine = [...(isarr(rows) ? rows : [])].filter(isCoreRow).reverse()
@@ -513,7 +536,7 @@ export async function rollbackCoreStockFix(deps, rows, opt = {}) {
                 }
                 else if (!cur || fpCur !== stateFingerprintOf(r.before.state)) {
                     const units = cur ? [isestr(r.after.hash) ? '狀態（內容指紋 ≠ 處置後之指紋）' : `狀態（版次 ${cur.rev} ≠ 處置後之 ${r.after.rev}）`] : ['（核心不在）']
-                    if (opt.acceptCurrent === true) {
+                    if (acceptCurrent) {
                         appendRollbackRow(ledgerFile, r, at, { accepted: 'current', units })
                         accepted++
                     }

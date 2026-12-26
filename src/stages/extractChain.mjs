@@ -11,6 +11,8 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { appendJsonlRows, count, defineMw, normalizeConcept, noteDocIdOf, oneline, sha1, jsonClone as clone } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
+import { strictReader, countOf } from '../core/extractOptions.mjs'
 import { readMd, writeMd } from '../core/summarizePackage.mjs'
 import { rejectKindOf, rejectStatKey, rejectTag, kindTally, passKindStats } from '../core/rejectKinds.mjs'
 import { producedOfCalls } from '../core/producedChain.mjs'
@@ -18,6 +20,7 @@ import { coreForKey } from '../stores/conceptSelection.mjs'
 import { bodyHashOf } from '../stores/contentCache.mjs'
 import { commitBatch } from '../stores/coreDelta.mjs'
 import { highWater, knownHashesOf, newCoreIdOf, nextRenderHashes, programWriteProblems, recordOf, renderOf, repairCore, settleTwins, writeProjections } from '../stores/coreProjection.mjs'
+import { clearDirty, coreMdFileOf, markDirty } from '../stores/coreResume.mjs'
 import { OFFTOPIC_REASON, TERMINAL_SET, citedNotesOf, emptyState, essenceNeedOf, findItem, holdItems, liveSourcesOf, withdrawnOf } from '../stores/coreState.mjs'
 import { ARCHIVE_TAGS, hasCoreArchive, mdHashOf, nextRevOf } from '../stores/coreStore.mjs'
 import { PENDING_DROPPED_FILE } from '../stores/extractFiles.mjs'
@@ -107,6 +110,7 @@ const MODE_WORD = { delta: '提煉', consolidate: '整併', pending: '待審裁�
  * // => [ 'WARN 提煉事件[黑洞] 起草1 p0：timeout（逾時）', 'INFO 提煉事件[黑洞] 起草1 p1 成交（2s）' ] { aiCalls: 1, aiAttempts: 2 }
  */
 export function aiCallLogOf(tag, log, add) {
+    log = lineLogOf(log)
     return (c) => {
         const tried = Array.isArray(c.tried) ? c.tried : []
         add('aiCalls', 1)
@@ -200,7 +204,8 @@ export const mwLoadState = () => defineMw({
         let record = t.core || null
         let id = record?.id
         if (!record) id = newCoreIdOf(t, env.cores, env.dirs).id
-        const file = path.join(env.dirs.core, `${id}.md`)
+        // md 之路徑依記錄所載(自訂檔名者不另寫一份);復活之分身沿用其記錄之路徑
+        const file = coreMdFileOf(env.dirs, id, record, env.cores.find((c) => c.id === id))
         const base = { id, file, record }
         const r = env.store.load(id)
         let state = null
@@ -281,17 +286,26 @@ export const mwLoadState = () => defineMw({
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Integer} [opt.notesPerTarget] 輸入每批篇數，未給則用 settings.extract.notesPerConcept
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} notesPerTarget 給了而非正整數時拋出(建立時)
  * @example
  * need test in nodejs.
  *
  * const mw = mwSelectNotes({ notesPerTarget: 3 })
  */
-export const mwSelectNotes = (opt = {}) => defineMw({
+export const mwSelectNotes = (opt = {}) => selectNotesOf(countOf(strictReader('mwSelectNotes', isobj(opt) ? opt : {}), 'notesPerTarget', null))
+
+/**
+ * selectNotes 錨點之本體(每批篇數已檢核)
+ *
+ * @param {Integer|null} notesPerTarget 輸入每批篇數，null 則用 settings.extract.notesPerConcept
+ * @returns {Object} 回傳 defineMw 產物
+ */
+const selectNotesOf = (notesPerTarget) => defineMw({
     name: 'selectNotes',
     handle: async (msg, ctx, next) => {
         const { target: t, mode, _core: core, _env: env, _domain: domain } = msg.data
         const k = ctx.deps.settings.extract
-        const limit = opt.notesPerTarget ?? k.notesPerConcept
+        const limit = notesPerTarget ?? k.notesPerConcept
         let picked = []
         let rItems = []
         if (mode === 'delta' || mode === 'recheck') {
@@ -360,7 +374,9 @@ export const mwSelectNotes = (opt = {}) => defineMw({
             readable.push({ ...p, md })
         }
         msg.data._mdExhausted = mdExhausted
-        readable.forEach((p, i) => { p.code = `N${i + 1}` })
+        readable.forEach((p, i) => {
+            p.code = `N${i + 1}`
+        })
         const codeOf = new Map(readable.map((p) => [p.id, p.code]))
         const batch = readable.map((p) => {
             const d = domain.noteDigest(p.note, p.md, { code: p.code, codeOf: (nid) => codeOf.get(nid) || '', titleOf: (nid) => env.notesById.get(nid)?.title || '' })
@@ -897,9 +913,8 @@ export const mwPersistState = () => defineMw({
     name: 'persistState',
     handle: async (msg, ctx, next) => {
         const { target: t, mode, _core: core, _next: s, _render: rendered, _applied: ap, _env: env } = msg.data
-        const dirty = path.join(env.aux.dirty, core.id)
-        fs.mkdirSync(env.aux.dirty, { recursive: true })
-        fs.writeFileSync(dirty, env.at, 'utf8')
+        // 標記載明其後須併入分身:中斷於併入之前或途中者,補做先併妥才清標記
+        const undoMark = markDirty(env.aux, core.id, env.at, nextRevOf(core.expectRev, s))
         // CAS 衝突之落帳:本輪已付 AI 而未落盤,與 AI 失敗同計一次(stages/extractStage 檔頭【失敗帳】)
         const casFail = (why) => {
             const led = env.ledger.entry(msg.data._ledgerKey)
@@ -920,7 +935,8 @@ export const mwPersistState = () => defineMw({
             written = env.store.save(core.id, s, { expectRev: core.expectRev })
         }
         catch (e) {
-            fs.rmSync(dirty, { force: true })
+            // 撤標記不拋,只撤本次所立者(前次中斷所留者保留);撤不掉者留著,下輪多補一次投影;不得因此略過補償與失敗帳
+            undoMark()
             await compensateHolds(env, ctx, t.concept, undo)
             return casFail(e.message)
         }
@@ -937,7 +953,7 @@ export const mwPersistState = () => defineMw({
         await markExtracted(env.stores.notes, env.notesById, written.consumed, env.at)
         // 分身處理只由主核心(coreForKey 所選:版本高、篇數多者)發動;本核心若是分身,落盤後不得把主核心標 merged
         if (coreForKey(env.cores, rec.scope, normalizeConcept(rec.concept))?.id === rec.id) count(msg, 'twinsMerged', await settleTwins(rec, env, msg.data._domain))
-        fs.rmSync(dirty, { force: true })
+        clearDirty(env.aux, core.id)
         await closeHolds(env, ctx, holdsCtx)
         const led = env.ledger.entry(msg.data._ledgerKey)
         // 專步(爭議覆核、出處支持存量覆核、失撐主張)之落盤不動選題之失敗帳(其失敗另立欄位;同僅重審 pass 之理由:不改選題之等待錨點)

@@ -24,20 +24,20 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import mdTable from 'wsemi/src/mdTable.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
-import { sectionOf, dropSection } from '../core/summarizePackage.mjs'
 import { resolveExtractVocab } from '../core/vocab/extractVocab.mjs'
 import { EXTRACT_DOMAIN_MEMBERS, extractFeatureProblems } from '../core/extractSettings.mjs'
 import { twinRedirectBodyOf } from '../stores/coreProjection.mjs'
-import { kbLabelOf, promptOverridesOf, promptTextOf, promptCtxOf, overridablePrompt, resolveLocale } from '../core/capturePackage.mjs'
+import { sha1, oneline, kbLabelOf, promptOverridesOf, promptTextOf, promptCtxOf, overridablePrompt, resolveLocale } from '../core/capturePackage.mjs'
+import { lineOf, mdBlockTextOf } from '../core/textSafe.mjs'
 import { supportingSourcesOf, citedNotesOf, DISSOLVED_RETRACT_REASON, TERMINAL_STATUSES, TERMINAL_OPS, TERMINAL_OP_LABELS, DEFAULT_CLAIM_KINDS, DEFAULT_LIMITS, SKIP_REASONS, RECHECK_SKIP_REASONS, RECHECK_SKIP, RETRACT_REASONS, REPORTED_BASIS, withdrawnOf, unsupportedOf, essenceLostOf, excludedSourcesOf } from '../stores/coreState.mjs'
 import { DROP_REASONS, NEW_ITEM_DROP_REASONS, DISPUTE_DROP_REASONS, DOUBT_REASONS, FIXABLE_FIELDS } from '../workflow/verdicts.mjs'
 import { makeEvidence, UNASSESSED } from '../stores/evidence.mjs'
 import { ANNOTATION_UNSTATED } from '../standards/coreStandards.mjs'
 import { doubtCheckedOf } from '../standards/disputeCheck.mjs'
 import { buildIntegratePrompt, buildAuditPrompt, buildRevisePrompt, buildAcceptAppendix } from './prompts.mjs'
-import { sha1, mdCell } from '../core/capturePackage.mjs'
-import { NOTE_PLACEHOLDERS, noTopEvidenceOf, NOTE_SECTION_TITLES } from '../core/summarizePackage.mjs'
+import { sectionBodyOf, dropSection, NOTE_PLACEHOLDERS, noTopEvidenceOf, NOTE_SECTION_TITLES } from '../core/summarizePackage.mjs'
 import { RELATE_SECTION_TITLES } from '../core/relatePackage.mjs'
 import { RECHECK_REASONS } from '../standards/recheck.mjs'
 import { CONFLICT_DISPOSITIONS } from '../standards/conflictDisposition.mjs'
@@ -59,8 +59,16 @@ export const KIND_LABELS = { principle: '原理', rule: '可操作規則', pitfa
  * @type {Object}
  */
 export const CORE_SECTION_TITLES = Object.freeze({
-    essence: '本質', ...KIND_LABELS, parameters: '關鍵參數', disputes: '爭議與未定論', lost: '出處已撤之條目（待重審）', held: '待判之條目（出處支持未能判定）',
-    questions: '待解問題', related: '相關概念', history: '沿革', sources: '提煉自',
+    essence: '本質',
+    ...KIND_LABELS,
+    parameters: '關鍵參數',
+    disputes: '爭議與未定論',
+    lost: '出處已撤之條目（待重審）',
+    held: '待判之條目（出處支持未能判定）',
+    questions: '待解問題',
+    related: '相關概念',
+    history: '沿革',
+    sources: '提煉自',
 })
 
 /** 筆記分節摘要之章節與各節字數上限(章名取摘要套件之筆記版型常數 NOTE_SECTION_TITLES;衝突章為關聯套件之投影章名 RELATE_SECTION_TITLES.conflicts) */
@@ -98,11 +106,11 @@ const DISPOSITION_NOTES = Object.freeze({
 /** 起草提示詞之衝突去向清單(CONFLICT_DISPOSITIONS 依序,各附說明;「｜」相接) */
 const dispositionsText = CONFLICT_DISPOSITIONS.map((d) => (DISPOSITION_NOTES[d] ? `${d}（${DISPOSITION_NOTES[d]}）` : d)).join('｜')
 
-/** 內容鍵之版本(章節設定＋正規化規則):改章名、字數上限或正規化規則即換版,已記之基準以首見規則重設,不算內容變更 */
-export const CONTENT_KEY_VERSION = sha1(JSON.stringify(['ws-collapse-1', NOTE_SECTIONS.filter(([t]) => t !== PROJECTED_SECTION), 1800])).slice(0, 12)
+/** 內容鍵之版本(章節設定＋正規化與切章規則):改章名、字數上限、正規化規則或章節之取法即換版,已記之基準以首見規則重設,不算內容變更 */
+export const CONTENT_KEY_VERSION = sha1(JSON.stringify(['ws-collapse-2', NOTE_SECTIONS.filter(([t]) => t !== PROJECTED_SECTION), 1800])).slice(0, 12)
 
 /** 內容鍵之正規化:換行(CRLF／CR)與空白一律壓成單一空白——checkout 換行格式、關聯投影改寫、行尾空白皆不算內容變更 */
-const keyNorm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
+const keyNorm = (s) => oneline(s, null)
 
 
 /**
@@ -403,7 +411,7 @@ export function createExtractDomain(opt = {}) {
     const inferWords = (isarr(vocab.inferenceBasis) ? vocab.inferenceBasis : []).filter(Boolean)
     const inferenceOf = (basis) => inferWords.some((k) => String(basis || '').includes(k))
     // 受檢項之證據性質標示(判準依類別;類別由程式判,不交模型判)
-    const basisNote = (basis) => `證據性質：${String(basis || '').trim() || '未標'}；${inferenceOf(basis) ? '推論類' : '非推論類'}`
+    const basisNote = (basis) => `證據性質：${lineOf(basis) || '未標'}；${inferenceOf(basis) ? '推論類' : '非推論類'}`
     // 「受支持」之判準(ES9 出處支持、ES8 失撐找支持同一判準;依 basis 類別)。同義改寫與擴大範圍之界線須明文:未明文時,用詞較概括之同義改寫
     //   會被判語氣超出、寫了推算前提之非推論類會被放行
     const supportRule = (src) => [
@@ -467,21 +475,22 @@ export function createExtractDomain(opt = {}) {
      *   md 讀不到為 null(讀不到不等於內容被清空,不可當成內容變更)
      */
     function noteDigest(note, md, ctx = {}) {
+        // 節錄與內容鍵同取此一份(壓成單行、去空項):兩者所見不一時,只差空白者被當成內容變更,或內容變更而鍵不變
+        const period = lineOf(note?.samplePeriod)
+        const caveats = (note?.caveats || []).map(lineOf).filter(Boolean)
         const head = [
-            `### ${ctx.code || ''} ${note?.title || ''}`,
+            `### ${ctx.code || ''} ${lineOf(note?.title)}`,
             // 筆記之缺值以摘要之缺值字樣(摘要套件之 NOTE_PLACEHOLDERS;與筆記落地版型同一字樣)
-            `標注：${note?.claimType || NOTE_PLACEHOLDERS.claimType}｜證據 ${note?.evidenceLevel || NOTE_PLACEHOLDERS.evidenceLevel}｜樣本期 ${note?.samplePeriod || NOTE_PLACEHOLDERS.samplePeriod}${(note?.caveats || []).length ? `｜⚠ ${note.caveats.join('/')}` : ''}`,
-            `來源：${note?.sourceName || ''}｜發布：${md?.front?.published || note?.published || '（未提供）'}`,
+            `標注：${lineOf(note?.claimType) || NOTE_PLACEHOLDERS.claimType}｜證據 ${lineOf(note?.evidenceLevel) || NOTE_PLACEHOLDERS.evidenceLevel}｜樣本期 ${period || NOTE_PLACEHOLDERS.samplePeriod}${caveats.length ? `｜⚠ ${caveats.join('/')}` : ''}`,
+            `來源：${lineOf(note?.sourceName)}｜發布：${lineOf(md?.front?.published || note?.published) || '（未提供）'}`,
         ]
         // 換行先統一為 LF 再擷取與截斷(CRLF 之 \r 會佔截斷字數、改變截斷點;checkout 之換行格式不可改變起草者所見)
         const body = md ? dropSection(String(md.body ?? '').replace(/\r\n?/g, '\n'), RELATE_SECTION_TITLES.relations) : ''
-        const keyHead = keyNorm(`樣本期 ${note?.samplePeriod || ''}｜${(note?.caveats || []).join('/')}｜發布 ${md?.front?.published || note?.published || ''}`)
+        const keyHead = keyNorm(`樣本期 ${period}｜${caveats.join('/')}｜發布 ${md?.front?.published || note?.published || ''}`)
         const parts = []
         const keyParts = []
         for (const [title, max] of NOTE_SECTIONS) {
-            const sec = sectionOf(body, title)
-            if (!sec) continue
-            const text = sec.text.replace(/^## [^\n]*\n/, '').trim()
+            const text = sectionBodyOf(body, title)
             if (!text) continue
             parts.push(`【${title}】\n${strTruncate(text, max)}`)
             if (title !== PROJECTED_SECTION) keyParts.push(`【${title}】${keyNorm(strTruncate(text, max))}`)
@@ -490,7 +499,7 @@ export function createExtractDomain(opt = {}) {
         if (conflicts.length) {
             const who = conflicts.map((id) => {
                 const c = typeof ctx.codeOf === 'function' ? ctx.codeOf(id) : ''
-                return c ? `${c}（同批）` : `〈${(typeof ctx.titleOf === 'function' && ctx.titleOf(id)) || id}〉（非本批）`
+                return c ? `${c}（同批）` : `〈${lineOf((typeof ctx.titleOf === 'function' && ctx.titleOf(id)) || id)}〉（非本批）`
             })
             parts.push(`衝突對象：${who.join('、')}`)
         }
@@ -498,6 +507,11 @@ export function createExtractDomain(opt = {}) {
             // 退回路徑(無已知章節之自訂版型):內容鍵取去掉兩個投影章(關聯、衝突章)後之正文,同截斷
             const fallbackKey = md ? keyNorm(strTruncate(dropSection(body, PROJECTED_SECTION).trim(), 1800)) : null
             return { text: [...head, strTruncate(body.trim(), 1800)].join('\n'), sectioned: false, contentKey: md ? `${keyHead}｜${fallbackKey}` : null }
+        }
+        if (!keyParts.length) {
+            // 只認得程式投影之章(衝突章):筆記自身之內容不在任何可辨識之章內——節錄與內容鍵同取去掉投影章後之正文,否則起草者看不到內容、內容變更亦偵測不到
+            const own = strTruncate(dropSection(body, PROJECTED_SECTION).trim(), 1800)
+            return { text: [...head, ...(own ? [own] : []), ...parts].join('\n'), sectioned: false, contentKey: `${keyHead}｜${keyNorm(own)}` }
         }
         return { text: [...head, ...parts].join('\n'), sectioned: true, contentKey: md ? `${keyHead}｜${keyParts.join('')}` : null }
     }
@@ -514,20 +528,20 @@ export function createExtractDomain(opt = {}) {
         const list = isarr(items) ? items.filter((x) => isobj(x) && x.code) : []
         if (!list.length) return ''
         const ref = (ids) => (isarr(ids) && ids.length ? `〔${ids.join('〕〔')}〕` : '（無）')
-        const relWord = (x) => (x.kind === 'retire' ? '已由關聯段撤銷' : x.kind === 'retype' ? `已改為「${x.newType}」` : '理由已更新')
+        const relWord = (x) => (x.kind === 'retire' ? '已由關聯段撤銷' : x.kind === 'retype' ? `已改為「${lineOf(x.newType)}」` : '理由已更新')
         const line = (x) => (x.reason === RECHECK_REASONS.changed
             ? `- ${x.code}（內容已更新）：本核心引用它之條目 ${ref(x.citedBy)}。`
             : x.reason === RECHECK_REASONS.conflictGone
-                ? `- ${x.code}（衝突已撤銷）：與核心已引之〈${x.anchorTitle || ''}〉之衝突關係已由關聯段重評${x.kind === 'retire' ? '撤銷' : `改為「${x.newType}」`}${x.why ? `（理由：${x.why}）` : ''}；涉及之條目 ${ref(x.anchorItems)}。`
+                ? `- ${x.code}（衝突已撤銷）：與核心已引之〈${lineOf(x.anchorTitle)}〉之衝突關係已由關聯段重評${x.kind === 'retire' ? '撤銷' : `改為「${lineOf(x.newType)}」`}${x.why ? `（理由：${lineOf(x.why)}）` : ''}；涉及之條目 ${ref(x.anchorItems)}。`
                 : x.reason === RECHECK_REASONS.resend
                     ? `- ${x.code}（重送）：前次提煉多次未交代此篇之去向而出隊，今重送一次。`
                     : x.reason === RECHECK_REASONS.relationChanged
-                        ? `- ${x.code}（關聯已變更）：此篇當初經與核心已引之〈${x.anchorTitle || ''}〉之關聯入批，該關聯${relWord(x)}${x.why ? `（${x.kind === 'retire' ? '撤銷理由' : '現理由'}：${x.why}）` : ''}；本核心引用它之條目 ${ref(x.citedBy)}。`
+                        ? `- ${x.code}（關聯已變更）：此篇當初經與核心已引之〈${lineOf(x.anchorTitle)}〉之關聯入批，該關聯${relWord(x)}${x.why ? `（${x.kind === 'retire' ? '撤銷理由' : '現理由'}：${lineOf(x.why)}）` : ''}；本核心引用它之條目 ${ref(x.citedBy)}。`
                         : x.reason === RECHECK_REASONS.conflictReason
-                            ? `- ${x.code}（衝突理由已更新）：與核心已引之〈${x.anchorTitle || ''}〉之衝突關係理由已更新${x.why ? `為：${x.why}` : ''}；涉及之條目 ${ref(x.anchorItems)}。`
+                            ? `- ${x.code}（衝突理由已更新）：與核心已引之〈${lineOf(x.anchorTitle)}〉之衝突關係理由已更新${x.why ? `為：${lineOf(x.why)}` : ''}；涉及之條目 ${ref(x.anchorItems)}。`
                             : x.reason === RECHECK_REASONS.partner
-                                ? `- ${x.code}（新關聯）：此篇未曾入本核心，因與核心已引之〈${x.anchorTitle || ''}〉（${ref(x.anchorItems)}之出處）新判「${x.newType}」關係而呈現${x.why ? `（理由：${x.why}）` : ''}。`
-                                : `- ${x.code}（新判衝突）：與核心已引之〈${x.anchorTitle || ''}〉（${ref(x.anchorItems)}之出處）於【關聯脈絡】判為衝突。`)
+                                ? `- ${x.code}（新關聯）：此篇未曾入本核心，因與核心已引之〈${lineOf(x.anchorTitle)}〉（${ref(x.anchorItems)}之出處）新判「${lineOf(x.newType)}」關係而呈現${x.why ? `（理由：${lineOf(x.why)}）` : ''}。`
+                                : `- ${x.code}（新判衝突）：與核心已引之〈${lineOf(x.anchorTitle)}〉（${ref(x.anchorItems)}之出處）於【關聯脈絡】判為衝突。`)
         // 衝突已撤銷、重送、關聯變更之說明只在本批有此型時附上(無此型之批,其重審段不隨之而變;檢定標準 ES15、ES10)
         const gone = list.some((x) => x.reason === RECHECK_REASONS.conflictGone)
         const resend = list.some((x) => x.reason === RECHECK_REASONS.resend)
@@ -541,7 +555,8 @@ export function createExtractDomain(opt = {}) {
         const has = (r) => list.some((x) => x.reason === r)
         const why = `因內容更新${relChanged || reasonUpd ? '、關聯變更' : ''}或新判衝突`
         if (opt?.stage === 'review') {
-            const head = !anyNew ? '（本批有被本核心消化過、因內容更新或新判衝突而重新呈現之筆記）'
+            const head = !anyNew
+                ? '（本批有被本核心消化過、因內容更新或新判衝突而重新呈現之筆記）'
                 : `（本批有${partner ? '因與核心已引之筆記新判關聯而呈現之新筆記' : ''}${partner && !onlyPartner ? '，及' : ''}${onlyPartner ? '' : `被本核心消化過、${why}而重新呈現之筆記`}）`
             const base = onlyPartner ? '' : '審核重審筆記相關之操作時：依其新內容判斷 revise／retract 是否成立；仍有他篇出處之條目不得以「無出處支持」撤回；新判衝突者應立爭議或明示非對立。'
             const tail = [
@@ -554,8 +569,10 @@ export function createExtractDomain(opt = {}) {
             ].join('')
             return `\n\n${[`【重審】${head}`, ...list.map(line), tail].join('\n')}`
         }
-        const head = !anyNew ? '（以下筆記已被本核心消化過，因內容更新或新判衝突而重新呈現；其餘筆記照一般規則處理）'
-            : onlyPartner ? '（以下筆記未曾入本核心，因與核心已引之筆記新判關聯而呈現；本批其餘筆記照一般規則處理）'
+        const head = !anyNew
+            ? '（以下筆記已被本核心消化過，因內容更新或新判衝突而重新呈現；其餘筆記照一般規則處理）'
+            : onlyPartner
+                ? '（以下筆記未曾入本核心，因與核心已引之筆記新判關聯而呈現；本批其餘筆記照一般規則處理）'
                 : `（以下筆記${partner ? '中，標「新關聯」者未曾入本核心、因與核心已引之筆記新判關聯而呈現，其他' : ''}已被本核心消化過，${why}而重新呈現；本批其餘筆記照一般規則處理）`
         const parts = [
             `【重審】${head}`,
@@ -591,16 +608,18 @@ export function createExtractDomain(opt = {}) {
         const rel = String(ctx?.relations || '').trim()
         // 檢定標準 ES5:兩端皆可引之衝突列冠 R 編號(關聯脈絡之列,workflow/relationContext),須逐條於 conflicts 交代去向;無 R 列時不附衝突之去向段
         const hasR = /^- R\d+ /m.test(rel)
-        return `你是${kb}的提煉器。以下是「${ctx?.concept}」這個${scopeWord(ctx?.scope)}目前之核心知識狀態，以及本批 ${batch.length} 篇尚未提煉之筆記（代號 N1～N${batch.length}）。請只輸出「差量操作」，把本批筆記之知識併入核心；程式會逐條套用並檢查，不合規者拒收。
+        return `你是${kb}的提煉器。以下是「${lineOf(ctx?.concept)}」這個${scopeWord(ctx?.scope)}目前之核心知識狀態，以及本批 ${batch.length} 篇尚未提煉之筆記（代號 N1～N${batch.length}）。請只輸出「差量操作」，把本批筆記之知識併入核心；程式會逐條套用並檢查，不合規者拒收。
 
 【規則】（依優先序；衝突時以前者為準）
 ${ctx?.rulesText || ''}
 
 ${proposeOpsText(claimKinds, limitPhrases)}
 
-【本批筆記之去向】每一篇都要交代：被某操作引為出處（支持既有條目者一律 confirm），或列入 skipped 並寫理由（${SKIP_REASONS.join('｜')}）。${hasR ? `
+【本批筆記之去向】每一篇都要交代：被某操作引為出處（支持既有條目者一律 confirm），或列入 skipped 並寫理由（${SKIP_REASONS.join('｜')}）。${hasR
+    ? `
 
-【衝突之去向】【關聯脈絡】中標 R 編號之衝突（兩端皆可引），每一條都要交代去向並列入 conflicts：${dispositionsText}。程式依套用結果核對，未處置者下次再呈現。` : ''}
+【衝突之去向】【關聯脈絡】中標 R 編號之衝突（兩端皆可引），每一條都要交代去向並列入 conflicts：${dispositionsText}。程式依套用結果核對，未處置者下次再呈現。`
+    : ''}
 
 【輸出格式】只回覆一個 JSON 物件，不要任何其他文字：
 {"ops":[…],"skipped":[{"note":"N3","reason":"${SKIP_REASONS[0]}"}]${hasR ? ',"conflicts":[{"edge":"R1","disposition":"立爭議","reason":"…"}]' : ''}}
@@ -609,10 +628,12 @@ ${proposeOpsText(claimKinds, limitPhrases)}
 ${ctx?.digest || '（尚無內容）'}
 
 【本批筆記】
-${batch.map((b) => b.digest).join('\n\n')}${rel ? `
+${batch.map((b) => b.digest).join('\n\n')}${rel
+    ? `
 
 【關聯脈絡】（關聯段判定之筆記間關係；標「衝突」者須依爭議規則處理——立爭議，或於 skipped／reason 說明為何非對立）
-${rel}` : ''}`
+${rel}`
+    : ''}`
     }
 
     /**
@@ -629,10 +650,10 @@ ${rel}` : ''}`
         const fixable = [...new Set(ops.map((o) => o?.op))].filter((k) => FIXABLE_FIELDS[k]).map((k) => `${k}＝${FIXABLE_FIELDS[k].join('、')}`)
         const kindEx = claimKinds[Math.min(2, claimKinds.length - 1)]
         const lead = {
-            pending: `以下是「${ctx?.concept}」前次未經終審裁決而暫緩之取代／撤回操作（逐條編號 i），以及其所引之筆記與被觸及之既有條目。`,
-            consolidate: `以下是整併員對「${ctx?.concept}」提出之整併操作（逐條編號 i）與被觸及之既有條目；整併不處理筆記、不新增知識——請確認被合併者確為同義或重複、精簡後未改原意。`,
-            essence: `以下是整併員為「${ctx?.concept}」所寫之本質（逐條編號 i）與其所引之既有條目；本步只寫本質、不處理筆記、不新增知識——請確認本質綜合所引之主張、未擇一抹平爭議、未加入所引主張沒有之內容。`,
-        }[mode] || `以下是提煉器對「${ctx?.concept}」提出之差量操作（逐條編號 i），以及本批筆記與被觸及之既有條目。`
+            pending: `以下是「${lineOf(ctx?.concept)}」前次未經終審裁決而暫緩之取代／撤回操作（逐條編號 i），以及其所引之筆記與被觸及之既有條目。`,
+            consolidate: `以下是整併員對「${lineOf(ctx?.concept)}」提出之整併操作（逐條編號 i）與被觸及之既有條目；整併不處理筆記、不新增知識——請確認被合併者確為同義或重複、精簡後未改原意。`,
+            essence: `以下是整併員為「${lineOf(ctx?.concept)}」所寫之本質（逐條編號 i）與其所引之既有條目；本步只寫本質、不處理筆記、不新增知識——請確認本質綜合所引之主張、未擇一抹平爭議、未加入所引主張沒有之內容。`,
+        }[mode] || `以下是提煉器對「${lineOf(ctx?.concept)}」提出之差量操作（逐條編號 i），以及本批筆記與被觸及之既有條目。`
         return `你是${kb}的終審員。${lead}請逐條裁決：
 - keep：保留；
 - drop：剔除——只用於內容不成立者，reason 擇一：${DROP_REASONS.join('｜')}（「性質標錯」指操作類別用錯，如應立爭議卻寫成取代或待解問題；新增主張 add、參數 param_add 只能以「${NEW_ITEM_DROP_REASONS.join('」「')}」剔除——其種類、證據性質、快照標錯者請以 fix 改正，不可剔除；爭議類操作 dispute_add、dispute_update、contest 只能以「${DISPUTE_DROP_REASONS.join('」或「')}」剔除（須有嚴重度「高」之離題意見）——不可把真實之對立藏掉；拆解 dispute_dissolve 若對立其實成立，以「對立成立」剔除）；
@@ -665,7 +686,7 @@ ${batch.map((b) => b.digest).join('\n\n') || '（無）'}`
      * @returns {String} 回傳 prompt 字串
      */
     function buildConsolidatePrompt(ctx) {
-        return `你是${kb}的整併員。「${ctx?.concept}」這個${scopeWord(ctx?.scope)}之核心已累積 ${ctx?.live ?? '?'} 條有效主張（上限 ${ctx?.cap ?? '?'}），請整併以控制篇幅，不新增知識、不處理筆記：
+        return `你是${kb}的整併員。「${lineOf(ctx?.concept)}」這個${scopeWord(ctx?.scope)}之核心已累積 ${ctx?.live ?? '?'} 條有效主張（上限 ${ctx?.cap ?? '?'}），請整併以控制篇幅，不新增知識、不處理筆記：
 - merge 合併同義或重複之主張／參數／待解問題：{"op":"merge","into":"C3","from":["C7","C9"],"reason":"…","text":"合併後文字（選填）"}（出處由程式取聯集；不可刪除有效主張之知識）
 - refacet 面向改名或合併：{"op":"refacet","from":"舊面向","to":"新面向"}
 - revise 精簡措辭（不改原意）：{"op":"revise","id":"C3","fields":{"text":"…"},"reason":"…"}
@@ -693,9 +714,9 @@ ${ctx?.digest || '（尚無內容）'}`
      */
     function buildEssencePrompt(ctx) {
         const lead = ctx?.need === 'stale'
-            ? `之本質待重寫（${ctx?.why || '所引主張已不成立'}）`
+            ? `之本質待重寫（${lineOf(ctx?.why) || '所引主張已不成立'}）`
             : `已有 ${ctx?.live ?? '?'} 條有效主張而尚無本質`
-        return `你是${kb}的整併員。「${ctx?.concept}」這個${scopeWord(ctx?.scope)}之核心${lead}，請只寫本質，不新增知識、不處理筆記、不輸出其他操作：
+        return `你是${kb}的整併員。「${lineOf(ctx?.concept)}」這個${scopeWord(ctx?.scope)}之核心${lead}，請只寫本質，不新增知識、不處理筆記、不輸出其他操作：
 - essence 本質（綜合所引之主張；claims 只列主張，不列爭議；有爭議者在文字中並陳兩方）：{"op":"essence","text":"…","claims":["C1","C4"],"reason":"…"}
 
 【規則】（依優先序）
@@ -718,9 +739,9 @@ ${ctx?.digest || '（尚無內容）'}`
      */
     function buildSupportCheckPrompt(ctx) {
         const KIND = Object.fromEntries(SUPPORT_KINDS.map((k) => [k, SUPPORT_KIND_TEXT[k] || k]))
-        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${s.title || ''} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
-        const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => `--- 第${it.index}項（${KIND[it.kind] || it.kind}；${basisNote(it.basis)}）---\n斷言：${it.text}\n所引出處：${(it.labels || []).join('、')}`).join('\n\n')
-        return `你是${kb}的出處核對員。下列每一項是準備寫入「${ctx?.concept || ''}」核心知識的一個斷言（主張或爭議之一方的立場），以及它所引用的出處筆記。請逐項判斷：所引出處的內容是否支持該斷言。每項標有證據性質與類別（推論類或非推論類），判準依類別而不同。
+        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${lineOf(s.title)} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
+        const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => `--- 第${it.index}項（${KIND[it.kind] || it.kind}；${basisNote(it.basis)}）---\n斷言：${lineOf(it.text)}\n所引出處：${(it.labels || []).join('、')}`).join('\n\n')
+        return `你是${kb}的出處核對員。下列每一項是準備寫入「${lineOf(ctx?.concept)}」核心知識的一個斷言（主張或爭議之一方的立場），以及它所引用的出處筆記。請逐項判斷：所引出處的內容是否支持該斷言。每項標有證據性質與類別（推論類或非推論類），判準依類別而不同。
 
 判準：
 - supported：
@@ -750,9 +771,9 @@ ${items}`
      * @returns {String} 回傳 prompt 字串
      */
     function buildOrphanCheckPrompt(ctx) {
-        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 筆記 ${s.label}：${s.title || ''} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
-        const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => `--- 第${it.index}項（${basisNote(it.basis)}）---\n主張：${it.text}`).join('\n\n')
-        return `你是${kb}的出處核對員。下列每一項是「${ctx?.concept || ''}」核心知識中的一條主張，它原本的出處筆記已被刪除（例如重複的文件合併時刪去其中一份）。請逐項判斷：下列候選筆記中，是否有筆記支持該主張。每項標有證據性質與類別（推論類或非推論類），判準依類別而不同（下文「斷言」即主張）。
+        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 筆記 ${s.label}：${lineOf(s.title)} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
+        const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => `--- 第${it.index}項（${basisNote(it.basis)}）---\n主張：${lineOf(it.text)}`).join('\n\n')
+        return `你是${kb}的出處核對員。下列每一項是「${lineOf(ctx?.concept)}」核心知識中的一條主張，它原本的出處筆記已被刪除（例如重複的文件合併時刪去其中一份）。請逐項判斷：下列候選筆記中，是否有筆記支持該主張。每項標有證據性質與類別（推論類或非推論類），判準依類別而不同（下文「斷言」即主張）。
 
 判準：
 - supported：有一篇或多篇候選筆記支持該主張：
@@ -782,14 +803,14 @@ ${items}`
      */
     function buildSupportRevisePrompt(ctx) {
         const KIND = { add: '新增主張', revise: '改寫後之主張', side: '爭議之一方', claim: '既有主張' }
-        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${s.title || ''} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
+        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${lineOf(s.title)} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
         const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => [
             `--- 第${it.index}項（${KIND[it.kind] || it.kind}）---`,
-            `斷言：${it.text}`,
-            (it.conditions || []).length ? `條件：${it.conditions.join('；')}` : '條件：（無）',
-            it.kind === 'side' ? '' : `期間：${it.period || '（無）'}`,
+            `斷言：${lineOf(it.text)}`,
+            (it.conditions || []).length ? `條件：${it.conditions.map(lineOf).join('；')}` : '條件：（無）',
+            it.kind === 'side' ? '' : `期間：${lineOf(it.period) || '（無）'}`,
             `所引出處：${(it.labels || []).join('、')}`,
-            `覆核說明：${(it.reasons || []).join('｜')}`,
+            `覆核說明：${(it.reasons || []).map(lineOf).join('｜')}`,
         ].filter(Boolean).join('\n')).join('\n\n')
         return `你是${kb}的修訂員。下列每一項斷言經兩位覆核員判為「語氣超出證據」：所引出處只支持較窄的範圍、較弱的語氣或附條件的結論，斷言卻寫成普遍或確定的說法。請逐項改寫，使斷言只陳述所引出處明確支持的內容。
 
@@ -820,23 +841,23 @@ ${items}`
      * @returns {String} 回傳 prompt 字串
      */
     function buildDisputeCheckPrompt(ctx) {
-        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${s.title || ''} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
+        const sources = (isarr(ctx?.sources) ? ctx.sources : []).map((s) => `=== 出處 ${s.label}：${lineOf(s.title)} ===\n${String(s.text ?? '').trim()}`).join('\n\n')
         const sideLine = (sd, k) => [
-            `side ${k}：${sd.position}`,
-            (sd.conditions || []).length ? `（條件：${sd.conditions.join('；')}）` : '',
-            sd.basis ? `（證據性質：${sd.basis}）` : '',
-            (sd.claims || []).length ? `｜所引主張：${sd.claims.map((c) => `〔${c.id}〕${c.text}${(c.conditions || []).length ? `（條件：${c.conditions.join('；')}）` : ''}`).join('；')}` : '',
+            `side ${k}：${lineOf(sd.position)}`,
+            (sd.conditions || []).length ? `（條件：${sd.conditions.map(lineOf).join('；')}）` : '',
+            sd.basis ? `（證據性質：${lineOf(sd.basis)}）` : '',
+            (sd.claims || []).length ? `｜所引主張：${sd.claims.map((c) => `〔${c.id}〕${lineOf(c.text)}${(c.conditions || []).length ? `（條件：${c.conditions.map(lineOf).join('；')}）` : ''}`).join('；')}` : '',
             `｜出處：${(sd.labels || []).join('、') || '（無）'}`,
             sd.toClaim ? `｜拆解時轉為一條主張（須給 kinds[${k}]、annotations[${k}]）` : `｜拆解時不另立主張（kinds[${k}]、annotations[${k}] 填 null）`,
         ].join('')
         const items = (isarr(ctx?.items) ? ctx.items : []).map((it) => [
             `--- 第${it.index}項 ---`,
-            `問題：${it.question}`,
+            `問題：${lineOf(it.question)}`,
             ...(it.sides || []).map(sideLine),
-            `終審存疑（${it.doubt?.reason || ''}）：${it.doubt?.note || '（未附說明）'}`,
+            `終審存疑（${lineOf(it.doubt?.reason)}）：${lineOf(it.doubt?.note) || '（未附說明）'}`,
         ].join('\n')).join('\n\n')
         const boundary = typeof ctx?.boundary === 'string' && ctx.boundary.trim() ? ctx.boundary.trim() : defaultBoundary
-        return `你是${kb}的爭議覆核員。下列每一項是「${ctx?.concept || ''}」核心知識中一則未解決的爭議；終審曾認為它可能不是真正的對立（終審存疑）。請逐項獨立判斷：兩方是否為真對立。
+        return `你是${kb}的爭議覆核員。下列每一項是「${lineOf(ctx?.concept)}」核心知識中一則未解決的爭議；終審曾認為它可能不是真正的對立（終審存疑）。請逐項獨立判斷：兩方是否為真對立。
 
 判準：
 ${boundary}
@@ -869,7 +890,7 @@ ${items}`
      * @returns {String} 回傳 prompt 字串
      */
     function buildSynonymProposePrompt(names) {
-        const list = (isarr(names) ? names : []).map((n) => `- ${n}`).join('\n')
+        const list = (isarr(names) ? names : []).map((n) => `- ${lineOf(n)}`).join('\n')
         return `你是${kb}的同義概念提議員。下列是知識庫中各「核心知識」的概念名（每個概念一個核心）。請找出其中可能指**同一個概念**、因而不應分成兩個核心的配對：同義詞、譯名、簡稱或寫法不同（例如「數據」與「資料」、「最優」與「最適」、中英文名稱）。
 只是不同概念之間有關（一方是另一方之子題、上位概念、應用或相關技術）者不要列。
 只能用名單中出現的概念名，逐字照抄。沒有就回空陣列。
@@ -890,10 +911,10 @@ ${list}`
      */
     function buildSynonymCheckPrompt(items) {
         const side = (label, x) => [
-            `【${label}】概念：${x?.concept || ''}`,
-            `本質：${x?.essence || '（無）'}`,
-            ...(isarr(x?.claims) && x.claims.length ? ['主要主張：', ...x.claims.slice(0, 6).map((c) => `- ${c}`)] : []),
-            ...(isarr(x?.notes) && x.notes.length ? [`主要出處：${x.notes.slice(0, 6).join('；')}`] : []),
+            `【${label}】概念：${lineOf(x?.concept)}`,
+            `本質：${lineOf(x?.essence) || '（無）'}`,
+            ...(isarr(x?.claims) && x.claims.length ? ['主要主張：', ...x.claims.slice(0, 6).map((c) => `- ${lineOf(c)}`)] : []),
+            ...(isarr(x?.notes) && x.notes.length ? [`主要出處：${x.notes.slice(0, 6).map(lineOf).join('；')}`] : []),
         ].join('\n')
         const blocks = (isarr(items) ? items : []).map((it) => [`--- 第${it.index}項 ---`, side('甲', it.a), side('乙', it.b)].join('\n')).join('\n\n')
         return `你是${kb}的同義概念覆核員。下列每一項是兩個「核心知識」（甲、乙），各自以一個概念名累積知識。請逐項判斷：甲乙是不是**同一個概念**（應合為一個核心）。
@@ -911,7 +932,9 @@ ${blocks}`
     }
 
     /**
-     * 自狀態渲染核心 md(純函數:時刻取自狀態,同一狀態與同一出處判定渲染逐字相同)
+     * 自狀態渲染核心 md(純函數:時刻取自狀態,同一狀態與同一出處判定渲染逐字相同)。
+     *   外來文字放進一列者(標題、清單項、段落)壓成單行(lineOf),參數表以 wsemi 之 mdTable 組表——值內之換行不生假章、假項、斷列;
+     *   外來文字位於區塊起首者(本質、相關概念)另跳脫起首之區塊語法(mdBlockTextOf;只改渲染)——其餘清單項目之外來文字皆在程式之前綴(條目編號、欄名)之後
      *
      * @param {Object} state 輸入核心狀態
      * @param {Object} [ctx={}] 輸入 { notesById:Map(筆記 id → 記錄,供「提煉自」之標題與來源、語氣標記之內容類型),
@@ -933,47 +956,45 @@ ${blocks}`
         // 隔離(出處支持未能判定;檢定標準 ES9 存量)另立一節,不混入出處已撤
         const lost = (s.claims || []).filter((c) => !TERM.has(c.status) && un.items.has(c.id) && !un.held.has(c.id))
         const heldList = (s.claims || []).filter((c) => !TERM.has(c.status) && un.held.has(c.id))
-        const lv = (x) => x?.evidence?.level || UNASSESSED
+        const lv = (x) => lineOf(x?.evidence?.level) || UNASSESSED
         const claimOf = new Map((s.claims || []).map((c) => [c.id, c]))
         const src = (ids0) => {
             const ids = alive(ids0)
             const list = ids.slice(0, 3).map((id) => `[[${id}]]`)
             return list.length ? `${list.join('、')}${ids.length > 3 ? ` 等 ${ids.length} 篇` : ''}` : '（無）'
         }
-        const goneTitles = (ids) => (ids || []).filter((id) => W.has(id)).map((id) => s.withdrawn[id]?.title || id)
+        const goneTitles = (ids) => (ids || []).filter((id) => W.has(id)).map((id) => lineOf(s.withdrawn[id]?.title) || id)
         const claimLine = (c) => {
             const meta = [lv(c) === UNASSESSED ? '證據未評估' : `證據${lv(c)}`, c.status === 'contested' ? '有爭議' : ''].filter(Boolean).join('｜')
-            const lines = [`- 〔${c.id}〕${weakOf(c)}${c.text}${claimMark(c, notesById, noTopOf)}（${meta}）`]
-            if ((c.conditions || []).length) lines.push(`  - 條件：${c.conditions.join('；')}`)
-            if ((c.pros || []).length) lines.push(`  - 利：${c.pros.join('；')}`)
-            if ((c.cons || []).length) lines.push(`  - 弊：${c.cons.join('；')}`)
-            if (c.period) lines.push(`  - 期間：${c.period}`)
-            if (c.critique) lines.push(`  - 銳評：${c.critique}`)
+            const lines = [`- 〔${c.id}〕${weakOf(c)}${lineOf(c.text)}${claimMark(c, notesById, noTopOf)}（${meta}）`]
+            if ((c.conditions || []).length) lines.push(`  - 條件：${c.conditions.map(lineOf).join('；')}`)
+            if ((c.pros || []).length) lines.push(`  - 利：${c.pros.map(lineOf).join('；')}`)
+            if ((c.cons || []).length) lines.push(`  - 弊：${c.cons.map(lineOf).join('；')}`)
+            if (c.period) lines.push(`  - 期間：${lineOf(c.period)}`)
+            if (c.critique) lines.push(`  - 銳評：${lineOf(c.critique)}`)
             // 出處排除集(⑳;ES9 判受支持而兩席皆未列為支持之出處):不列為出處、不計證據,另註篇數(可追溯於狀態檔)
             const ex = excludedSourcesOf(s, c.id)
             const exNote = ex.size ? `（另 ${ex.size} 篇經出處覆核判不支持此主張，不列為出處）` : ''
             const own = supportingSourcesOf(c, s, W)
-            lines.push(un.held.has(c.id) ? `  - 出處：${src(own)}${exNote}（出處支持覆核未能判定：${s.held?.[c.id]?.why || '—'}）` : (un.items.has(c.id) ? `  - 出處已撤：${goneTitles(c.sources).join('、')}（筆記已刪除；待以新出處確認或撤回）` : `  - 出處：${src(own)}${exNote}`))
+            lines.push(un.held.has(c.id) ? `  - 出處：${src(own)}${exNote}（出處支持覆核未能判定：${lineOf(s.held?.[c.id]?.why) || '—'}）` : (un.items.has(c.id) ? `  - 出處已撤：${goneTitles(c.sources).join('、')}（筆記已刪除；待以新出處確認或撤回）` : `  - 出處：${src(own)}${exNote}`))
             return lines.join('\n')
         }
         const kindSection = (kind) => {
             const list = live.filter((c) => c.kind === kind)
             if (!list.length) return ''
-            const facets = [...new Set(list.map((c) => c.facet || ''))]
+            const facets = [...new Set(list.map((c) => lineOf(c.facet)))]
             const out = [`## ${KIND_LABELS[kind] || kind}`, '']
             for (const f of facets) {
                 if (f) out.push(`### ${f}`, '')
-                out.push(list.filter((c) => (c.facet || '') === f).map(claimLine).join('\n'), '')
+                out.push(list.filter((c) => lineOf(c.facet) === f).map(claimLine).join('\n'), '')
             }
             return out.join('\n').trim()
         }
-        // 表格儲存格:| 轉為全形(與筆記版型同一規則),換行壓成空白(一筆參數恰為一列;抓取套件之 mdCell)
-        const cell = (v) => mdCell(String(v ?? '').trim().replace(/\|/g, '／'))
         const params = (s.parameters || []).filter((p) => !TERM.has(p.status))
         const CT = CORE_SECTION_TITLES
         const paramTable = params.length
-            ? [`## ${CT.parameters}`, '', '| 編號 | 參數 | 值／區間 | 條件 | 期間 | 證據 | 出處 |', '| --- | --- | --- | --- | --- | --- | --- |',
-                ...params.map((p) => `| ${p.id} | ${cell(p.name)} | ${cell(p.value)}${p.snapshot ? '（時點值）' : ''} | ${cell(p.conditions)} | ${cell(p.period)} | ${cell(lv(p))} | ${cell(un.items.has(p.id) ? '（出處已撤）' : src(p.sources))} |`)].join('\n')
+            ? [`## ${CT.parameters}`, '', mdTable(['編號', '參數', '值／區間', '條件', '期間', '證據', '出處'],
+                params.map((p) => [p.id, p.name, `${lineOf(p.value)}${p.snapshot ? '（時點值）' : ''}`, p.conditions, p.period, lv(p), un.items.has(p.id) ? '（出處已撤）' : src(p.sources)]))].join('\n')
             : ''
         const disputes = (s.disputes || []).filter((d) => d.status !== 'retracted')
         // 各方之出處＝直接出處 ∪ 所引主張之出處(只引既有主張之一方不顯示「（無）」)
@@ -981,41 +1002,41 @@ ${blocks}`
         const sideSrc = (sd) => [...new Set([...(sd.sources || []), ...(sd.claims || []).flatMap((cid) => claimSrc.get(cid) || [])])]
         const disputeSec = disputes.length
             ? [`## ${CT.disputes}`, '', ...disputes.map((d) => [
-                `- 〔${d.id}〕${d.question}（${d.status === 'resolved' ? '已解決' : '未解決'}）`,
-                ...(d.sides || []).map((sd, k) => `  - 第${k + 1}方：${weakOf(sd)}${sd.position}${sideMark(sd, claimOf, notesById, noTopOf)}${(sd.conditions || []).length ? `（條件：${sd.conditions.join('；')}）` : ''}｜證據${sd.evidence?.level || UNASSESSED}${(sd.claims || []).length ? `｜依〔${sd.claims.join('〕〔')}〕` : ''}｜${un.sides.get(d.id)?.has(k) ? '出處已撤（筆記已刪除）' : `出處：${src(sideSrc(sd))}`}`),
-                ...(d.note ? [`  - 註：${d.note}`] : []),
+                `- 〔${d.id}〕${lineOf(d.question)}（${d.status === 'resolved' ? '已解決' : '未解決'}）`,
+                ...(d.sides || []).map((sd, k) => `  - 第${k + 1}方：${weakOf(sd)}${lineOf(sd.position)}${sideMark(sd, claimOf, notesById, noTopOf)}${(sd.conditions || []).length ? `（條件：${sd.conditions.map(lineOf).join('；')}）` : ''}｜證據${lineOf(sd.evidence?.level) || UNASSESSED}${(sd.claims || []).length ? `｜依〔${sd.claims.join('〕〔')}〕` : ''}｜${un.sides.get(d.id)?.has(k) ? '出處已撤（筆記已刪除）' : `出處：${src(sideSrc(sd))}`}`),
+                ...(d.note ? [`  - 註：${lineOf(d.note)}`] : []),
                 // 終審存疑(未解決者常駐):終審認為兩方可能非對立而未移除,待提煉或整併以拆解處理或維持;
                 //   檢定標準 ES14 之兩席覆核判為真對立者加註(存疑結案;判非對立者已拆解,不在此節)
-                ...(d.status === 'open' && isobj(d.doubt) ? [`  - 終審存疑（v${d.doubt.version}${d.doubt.count > 1 ? `，累計 ${d.doubt.count} 次` : ''}；${d.doubt.reason}）：${d.doubt.note}${doubtCheckedOf(s, d) ? `；兩席覆核（v${s.doubtChecks[d.id].version}）：真對立——${s.doubtChecks[d.id].reason || '（未附說明）'}` : ''}`] : []),
+                ...(d.status === 'open' && isobj(d.doubt) ? [`  - 終審存疑（v${d.doubt.version}${d.doubt.count > 1 ? `，累計 ${d.doubt.count} 次` : ''}；${lineOf(d.doubt.reason)}）：${lineOf(d.doubt.note)}${doubtCheckedOf(s, d) ? `；兩席覆核（v${s.doubtChecks[d.id].version}）：真對立——${lineOf(s.doubtChecks[d.id].reason) || '（未附說明）'}` : ''}`] : []),
             ].join('\n'))].join('\n')
             : ''
         const qs = (s.questions || []).filter((q) => q.status === 'open')
         const gone = [...(s.claims || []), ...(s.parameters || []), ...(s.disputes || []), ...(s.questions || [])].filter((x) => TERM.has(x.status))
         // 拆解之爭議(非對立):各方之內容在主張裡,列出主張編號供追溯
-        const dissolvedLine = (x) => `- 〔${x.id}〕已拆解（非對立：${x.statusNote || ''}；各方見〔${[...new Set((x.sides || []).flatMap((sd) => sd.claims || []))].join('〕〔')}〕）：${x.question || ''}`
+        const dissolvedLine = (x) => `- 〔${x.id}〕已拆解（非對立：${lineOf(x.statusNote)}；各方見〔${[...new Set((x.sides || []).flatMap((sd) => sd.claims || []))].join('〕〔')}〕）：${lineOf(x.question)}`
         const PENDING_VERB = { retract: '撤回', supersede: '取代', merge: '合併', dispute_dissolve: '拆解', add: '新增', dispute_add: '立爭議', param_add: '新增參數', question_add: '新增問題', revise: '改寫', confirm: '確認', contest: '列入爭議' }
         const history = [
             ...gone.map((x) => (x.status === 'retracted'
-                ? (x.retractReason === DISSOLVED_RETRACT_REASON && isarr(x.sides) ? dissolvedLine(x) : `- 〔${x.id}〕已撤回（${x.retractReason}${x.mergedInto ? `，併入〔${x.mergedInto}〕` : ''}）：${x.text || x.name || x.question || ''}`)
-                : `- 〔${x.id}〕已取代${x.supersededBy ? `（由〔${x.supersededBy}〕）` : ''}：${x.text || x.name || ''}｜理由：${x.statusNote || ''}${x.validPeriod ? `｜舊觀點成立期間：${x.validPeriod}` : ''}`)),
+                ? (x.retractReason === DISSOLVED_RETRACT_REASON && isarr(x.sides) ? dissolvedLine(x) : `- 〔${x.id}〕已撤回（${lineOf(x.retractReason)}${x.mergedInto ? `，併入〔${x.mergedInto}〕` : ''}）：${lineOf(x.text || x.name || x.question)}`)
+                : `- 〔${x.id}〕已取代${x.supersededBy ? `（由〔${x.supersededBy}〕）` : ''}：${lineOf(x.text || x.name)}｜理由：${lineOf(x.statusNote)}${x.validPeriod ? `｜舊觀點成立期間：${lineOf(x.validPeriod)}` : ''}`)),
             // 已結案之待解問題亦留痕:文字中之〔Q〕引用在本文可找到,答案與出處不隨結案消失
-            ...(s.questions || []).filter((q) => q.status === 'resolved').map((q) => `- 〔${q.id}〕已結案：${q.text}｜${q.resolution || ''}`),
-            ...(s.pendingReview || []).map((e) => `- 待審：〔${e.op.id || e.op.into || e.op.ref || ''}〕擬${PENDING_VERB[e.op.op] || e.op.op}${e.op.by ? `（由〔${e.op.by}〕）` : ''}：${e.op.reason || e.reason || ''}`),
-            ...(s.essenceHistory || []).map((e) => `- 先前之本質（v${e.version}）：${e.text}`),
+            ...(s.questions || []).filter((q) => q.status === 'resolved').map((q) => `- 〔${q.id}〕已結案：${lineOf(q.text)}｜${lineOf(q.resolution)}`),
+            ...(s.pendingReview || []).map((e) => `- 待審：〔${lineOf(e.op.id || e.op.into || e.op.ref)}〕擬${lineOf(PENDING_VERB[e.op.op] || e.op.op)}${e.op.by ? `（由〔${lineOf(e.op.by)}〕）` : ''}：${lineOf(e.op.reason || e.reason)}`),
+            ...(s.essenceHistory || []).map((e) => `- 先前之本質（v${e.version}）：${lineOf(e.text)}`),
         ]
         const used = [...citedNotesOf(s)]
         const usedLines = used.slice(0, 30).map((id) => {
             const n = notesById.get(id)
-            return `- [[${id}]]${n ? ` ${n.title}（${n.sourceName}）` : ''}`
+            return `- [[${id}]]${n ? ` ${lineOf(n.title)}（${lineOf(n.sourceName)}）` : ''}`
         })
         // 本質待重寫須呈現給讀者(否則讀者以為本質仍綜合現行主張):所引主張被取代／撤回(stale,持久)或出處已撤(衍生)
         const lostEss = essenceLostOf(s, un)
         const staleNote = [
-            isobj(s.essence?.stale) ? `所引〔${s.essence.stale.from}〕已於 v${s.essence.stale.version} 被取代或撤回` : '',
+            isobj(s.essence?.stale) ? `所引〔${lineOf(s.essence.stale.from)}〕已於 v${s.essence.stale.version} 被取代或撤回` : '',
             lostEss.length ? `所引〔${lostEss.join('〕〔')}〕之出處已撤` : '',
         ].filter(Boolean).join('；')
         const essence = s.essence?.text
-            ? `${s.essence.text}${(s.essence.claims || []).length ? `（依〔${s.essence.claims.join('〕〔')}〕）` : ''}${staleNote ? `\n\n> 本質待重寫：${staleNote}。` : ''}`
+            ? `${mdBlockTextOf(s.essence.text)}${(s.essence.claims || []).length ? `（依〔${s.essence.claims.join('〕〔')}〕）` : ''}${staleNote ? `\n\n> 本質待重寫：${staleNote}。` : ''}`
             : '（尚未歸納）'
         const contested = live.filter((c) => c.status === 'contested').length
         const lostSec = lost.length
@@ -1025,7 +1046,7 @@ ${blocks}`
             ? [`## ${CT.held}`, '', '以下條目經兩席覆核仍無法判定是否受所引出處支持，已移出有效條目、待使用者判讀；判讀前不宜引用。', '', heldList.map(claimLine).join('\n')].join('\n')
             : ''
         const body = [
-            `# 核心知識：${s.concept}`,
+            `# 核心知識：${lineOf(s.concept)}`,
             '',
             `> v${s.version}｜有效主張 ${live.length} 條（有爭議 ${contested}）${lost.length ? `｜出處已撤 ${lost.length} 條` : ''}${heldList.length ? `｜待判 ${heldList.length} 條` : ''}｜依據 ${used.length} 篇｜更新 ${s.updatedAt || '—'}`,
             '',
@@ -1039,12 +1060,12 @@ ${blocks}`
             ...claimKinds.filter((k) => !KIND_LABELS[k]).map(kindSection),
             lostSec,
             heldSec,
-            qs.length ? [`## ${CT.questions}`, '', ...qs.map((q) => `- 〔${q.id}〕${q.text}${un.items.has(q.id) ? '（出處已撤）' : ''}`)].join('\n') : '',
-            (s.related || []).length ? [`## ${CT.related}`, '', ...s.related.map((r) => `- ${r}`)].join('\n') : '',
+            qs.length ? [`## ${CT.questions}`, '', ...qs.map((q) => `- 〔${q.id}〕${lineOf(q.text)}${un.items.has(q.id) ? '（出處已撤）' : ''}`)].join('\n') : '',
+            (s.related || []).length ? [`## ${CT.related}`, '', ...s.related.map((r) => `- ${mdBlockTextOf(r)}`)].join('\n') : '',
             history.length ? [`## ${CT.history}`, '', ...history].join('\n') : '',
             used.length ? [`## ${CT.sources}`, '', ...usedLines, ...(used.length > 30 ? [`- …共 ${used.length} 篇（完整清單在核心狀態檔）`] : [])].join('\n') : '',
         ].filter(Boolean).join('\n\n')
-        return { front: { title: `核心知識：${s.concept}`, related_concepts: (s.related || []).slice(0, 8) }, body }
+        return { front: { title: `核心知識：${lineOf(s.concept)}`, related_concepts: (s.related || []).slice(0, 8).map(lineOf) }, body }
     }
 
     // ── 對外之提示詞:有覆寫者交覆寫函數(opt.prompts),否則用內建;覆寫之回傳於呼叫期檢查(見 EXTRACT_PROMPT_SIGS)──

@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { regenCore, listCores } from '../src/ops/regenCore.mjs'
-import { normalizeConcept, acquireLock } from '../src/core/capturePackage.mjs'
+import { normalizeConcept, acquireLock, putHold } from '../src/core/capturePackage.mjs'
 import { writeMd } from '../src/core/summarizePackage.mjs'
-import { memStore } from './tools/captureForTest.mjs'
-import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
+import { memStore, waiveHold } from './tools/captureForTest.mjs'
+import { tmpRoot, removeRoots, assertLockRelease } from './tools/extractTestKit.mjs'
 
 let TMP = '' // 專用暫存根(tmpRoot:套件根下 test/_tmp/<名>-<pid>,與 cwd 無關;並行之多個 mocha 行程互不干擾)
 
@@ -109,6 +109,48 @@ describe('unit-extract-ops', function() {
             assert.deepEqual(r2.archived, [`${dirs.state}/core/archive/k.md.regen-T7-1.md`], '撞名加序號,不覆寫前一份')
             assert.equal(fs.readFileSync(`${dirs.state}/core/archive/k.md.regen-T7.md`, 'utf8'), '# 殘留')
         })
+    })
+
+    it('regenCore:預演之說明列檔數、記錄數與待判之未結、已豁免數(續作而記錄不在者記錄 0 筆);已完成之意圖不續作(notFound);記錄無 scope 者意圖記為 concept', async () => {
+        const dirs = { core: `${TMP}/regen3/core`, state: `${TMP}/regen3/state` }
+        const at = '2026-10-01T00:00:00+08:00'
+        const intentFile = `${dirs.state}/extract-regen.json`
+        const mdFile = `${dirs.core}/k.md`
+        fs.mkdirSync(dirs.core, { recursive: true })
+        fs.mkdirSync(dirs.state, { recursive: true })
+        fs.writeFileSync(mdFile, '# 殘留', 'utf8')
+        const writeIntent = (done) => fs.writeFileSync(intentFile, JSON.stringify({ cores: { k: { key: normalizeConcept('甲'), scope: 'concept', concept: '甲', stamp: 'T7', by: 'x', at, done } } }), 'utf8')
+        const holds = memStore([])
+        for (const no of ['C1', 'C2', 'C3']) await putHold(holds, { object: 'claim', oid: `k:${no}`, std: 'ES9', reason: '待判之由', next: 'n', owner: 'user' }, at)
+        await waiveHold(holds, 'claim:k:C3:ES9', { by: '使用者', ruling: '保留', at })
+        const stores = { cores: memStore([]), notes: memStore([]), holds }
+        writeIntent(false)
+        const d = await regenCore(stores, '甲', { dirs, stamp: 'T9', dryRun: true })
+        assert.equal(d.messages.at(-1), '預演：將封存 1 檔、刪記錄 0 筆、結案待判 3 則（未結 2、已豁免 1）；未寫入')
+        assert.deepEqual(d.plan.holds, ['claim:k:C1:ES9', 'claim:k:C2:ES9', 'claim:k:C3:ES9'])
+        writeIntent(true)
+        const nf = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
+        assert.deepEqual([nf.ok, nf.notFound], [false, true], '意圖已完成而記錄不在:無可重練者')
+        await stores.cores.insertNew([{ id: 'k', concept: '甲', version: 1, noteCount: 1, file: mdFile }])
+        const r = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
+        assert.deepEqual([r.ok, r.holdsResolved.length], [true, 3])
+        assert.equal(JSON.parse(fs.readFileSync(intentFile, 'utf8')).cores.k.scope, 'concept')
+    })
+
+    it('regenCore:執行鎖釋放失敗 → messages 末項寫明、ok 與其餘欄位不變;本體拋錯者拋出新錯誤(附說明、cause 為原值)(EXT-42 之回報;釋放成功者回傳不變)', async () => {
+        const base = `${TMP}/regen-release`
+        await assertLockRelease(base, async (lockFile, hurt) => {
+            fs.rmSync(`${base}/kb`, { recursive: true, force: true })
+            const dirs = { core: `${base}/kb/core`, state: `${base}/kb/state` }
+            const file = `${dirs.core}/k1.md`
+            writeMd(file, { title: 'x' }, 'body')
+            const cores = memStore([{ id: 'k1', concept: '風險', version: 2, noteCount: 1, file }])
+            // 本體於封存之後、刪記錄時拋出
+            const stores = { cores: hurt ? { ...cores, del: () => Promise.reject(hurt.value) } : cores, notes: memStore([{ id: 'n1', concepts: ['風險'] }]), holds: memStore() }
+            const r = await regenCore(stores, '風險', { dirs, stamp: 'T1', ...(lockFile ? { lockFile } : {}) })
+            assert.equal(r.ok, true)
+            return r
+        }, 'messages')
     })
 
     it('regenCore:刪核心記錄、md 改名封存;以 normalizeConcept 比對;找不到回 notFound;管線持鎖中拒絕;listCores 依版本降冪且排除已併入之分身', async () => {

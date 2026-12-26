@@ -15,7 +15,9 @@
 //     minAttemptMs;未給取 w-dispatch-ai 之預設最低嘗試 20 秒)——否則截止前之瞬間 budget-out 會被當成模型失敗而走降級梯;
 //   ②斷網:調度層標 netDown(整鏈皆敗且本機網路不通;另帶 netDown:true)——網路問題不算在這一棒頭上(不計失敗、不計次)。
 
-import { textValueOf as str } from '../core/capturePackage.mjs'
+import strTruncate from 'wsemi/src/strTruncate.mjs'
+import { cutAtChar, textValueOf as str } from '../core/capturePackage.mjs'
+import { wellFormedOf } from '../core/textSafe.mjs'
 
 /** 席位未給 minAttemptMs 時之最低嘗試(w-dispatch-ai 之預設最低嘗試;截止歸類用) */
 const MIN_ATTEMPT_MS = 20_000
@@ -33,10 +35,14 @@ const UNSET_SEAT = '席位未設'
  * // => [ { id: 'p1', outcome: 'ok', errorType: '', ms: 5, error: '' } ]
  */
 export const triedOf = (r) => (Array.isArray(r?.tried) ? r.tried : []).map((t) => ({
-    id: t.keyId || t.providerId || '', outcome: t.outcome || '', errorType: t.errorType || '', ms: t.durationMs || 0, error: str(t.error).slice(0, 160),
+    id: t.keyId || t.providerId || '',
+    outcome: t.outcome || '',
+    errorType: t.errorType || '',
+    ms: t.durationMs || 0,
+    error: cutAtChar(str(t.error), 160),
     ...(t.finishReason ? { finish: t.finishReason } : {}),
-    ...(t.outcome !== 'ok' && t.stdout ? { out: String(t.stdout).slice(0, 400), outLen: String(t.stdout).length } : {}),
-    ...(t.outcome !== 'ok' && t.stderr ? { err: String(t.stderr).slice(-400) } : {}),
+    ...(t.outcome !== 'ok' && t.stdout ? { out: cutAtChar(t.stdout, 400), outLen: String(t.stdout).length } : {}),
+    ...(t.outcome !== 'ok' && t.stderr ? { err: strTruncate(String(t.stderr), 400, { from: 'end', ellipsis: '' }) } : {}),
 }))
 
 /**
@@ -58,7 +64,7 @@ function deadlineOf(o) {
  * @param {Integer} promptLen 輸入提示詞字數
  * @returns {Object} 回傳 { stage, ok, providerId, ms, error, promptLen, tried, netDown(調度層標整鏈皆敗且本機網路不通) }
  */
-const entryOf = (stage, r, promptLen) => ({ stage, ok: !!r?.ok, providerId: r?.providerId || '', ms: r?.ms || 0, error: r?.ok ? '' : str(r?.error).slice(0, 200), promptLen, tried: triedOf(r), netDown: r?.netDown === true })
+const entryOf = (stage, r, promptLen) => ({ stage, ok: !!r?.ok, providerId: r?.providerId || '', ms: r?.ms || 0, error: r?.ok ? '' : cutAtChar(str(r?.error), 200), promptLen, tried: triedOf(r), netDown: r?.netDown === true })
 
 /**
  * 呼叫 onCall(未給略過;回呼拋錯不影響呼叫之結果)
@@ -83,10 +89,21 @@ function noteOf(onCall, entry) {
  */
 function stoppedOf(r, seat, d) {
     if (r?.ok) return null
-    if (r?.netDown === true) return { ok: false, error: 'stopped', stopped: true, netDown: true, cause: str(r?.error).slice(0, 120) }
+    if (r?.netDown === true) return { ok: false, error: 'stopped', stopped: true, netDown: true, cause: cutAtChar(str(r?.error), 120) }
     const minAttempt = Number(seat?.minAttemptMs) > 0 ? Number(seat.minAttemptMs) : MIN_ATTEMPT_MS
-    if (d.aware && (d.shouldStop() === true || (r?.errorType === 'budget' && d.remainingMs() < minAttempt))) return { ok: false, error: 'stopped', stopped: true, cause: str(r?.error).slice(0, 120) }
+    if (d.aware && (d.shouldStop() === true || (r?.errorType === 'budget' && d.remainingMs() < minAttempt))) return { ok: false, error: 'stopped', stopped: true, cause: cutAtChar(str(r?.error), 120) }
     return null
+}
+
+/**
+ * 模型回覆之入口:解析後之物件逐值補正半個字元(未成對之代理碼元)——其後各步(壓行、截斷、入檢核與待判、入狀態)所見皆為完整字元,不必各自補正
+ *
+ * @param {Object} r 輸入呼叫結果(取 json)
+ * @returns {Object} 回傳呼叫結果;無須補正者回傳原物件
+ */
+function replyOf(r) {
+    const json = wellFormedOf(r?.json)
+    return json === r?.json ? r : { ...r, json }
 }
 
 /**
@@ -115,7 +132,7 @@ export async function extractAiCall(ai, o) {
     const r = await ai.getWkf().callAi(o.prompt, { spec: { use, fallback }, ...rest, parse: o.parse, check: o.check, acceptTruncated: false, shouldStop: d.shouldStop, ...(typeof o.onEvent === 'function' ? { onEvent: o.onEvent } : {}) })
     ai.recordCall?.(r)
     noteOf(o.onCall, entryOf(o.stage, r, o.prompt.length))
-    return stoppedOf(r, o.seat, d) || r
+    return stoppedOf(r, o.seat, d) || replyOf(r)
 }
 
 /**
@@ -162,7 +179,7 @@ export async function extractFanout(ai, o) {
         const k = alive[j].k
         ai.recordCall?.(r)
         noteOf(o.onCall, entryOf(Array.isArray(o.stages) ? o.stages[k] : '', r, o.prompt.length))
-        return { k, r, stopped: !!stoppedOf(r, seats[k], d) }
+        return { k, r: replyOf(r), stopped: !!stoppedOf(r, seats[k], d) }
     })
     return { stopped: false, unset, alive: alive.length, results, cut: results.filter((x) => x.stopped).length }
 }

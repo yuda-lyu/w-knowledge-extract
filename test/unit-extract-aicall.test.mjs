@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import { PANEL_UNSURE, PANEL_WHY, runPanelPage } from '../src/core/summarizePackage.mjs'
 import { extractAiCall, extractFanout, triedOf } from '../src/workflow/aiCall.mjs'
 import { VERDICT_MIN_REASON, verdictFieldsOf, votesByIndexOf, panelRetryOf, panelCallOf } from '../src/standards/panelVotes.mjs'
+import { assertCutAtChar } from './tools/extractKit.mjs'
 
 /**
  * 調度層之替身:記下 seatSpec、callAi、runFanout 之輸入與 recordCall;回覆由 o 決定
@@ -101,13 +102,22 @@ describe('unit-extract-aicall', function() {
             const ai = fakeAi({ reply: () => ({ ok: false, skipped: true, netDown: true, error: 'all failed', errorType: 'exec', tried: [{ providerId: 'x', outcome: 'fail', errorType: 'exec' }] }) })
             const r = await extractAiCall(ai, { stage: 'accept', seat: SEAT, prompt: 'p', parse, check, onCall: (e) => entries.push(e) })
             assert.deepEqual(r, { ok: false, error: 'stopped', stopped: true, netDown: true, cause: 'all failed' })
-            assert.deepEqual([ai.seen.recorded.length, entries.length, entries[0].ok, entries[0].error], [1, 1, false, 'all failed'])
+            assert.equal(ai.seen.recorded.length, 1)
+            // 結果未帶供應者與耗時者記為空字串與 0
+            assert.deepEqual(entries, [{ stage: 'accept', ok: false, providerId: '', ms: 0, error: 'all failed', promptLen: 1, tried: [{ id: 'x', outcome: 'fail', errorType: 'exec', ms: 0, error: '' }], netDown: true }])
         })
 
         it('onCall 拋錯不影響呼叫之結果', async () => {
-            const r = await extractAiCall(fakeAi(), { stage: 'a', seat: SEAT, prompt: 'p', parse, check, onCall: () => {
-                throw new Error('回呼壞了')
-            } })
+            const r = await extractAiCall(fakeAi(), {
+                stage: 'a',
+                seat: SEAT,
+                prompt: 'p',
+                parse,
+                check,
+                onCall: () => {
+                    throw new Error('回呼壞了')
+                }
+            })
             assert.equal(r.ok, true)
         })
 
@@ -115,6 +125,31 @@ describe('unit-extract-aicall', function() {
             const t = triedOf({ tried: [{ keyId: 'k#1', providerId: 'k', outcome: 'fail', errorType: 'exec', durationMs: 7, error: 'Exit code 1', stdout: 'x'.repeat(500), stderr: 'e'.repeat(450), finishReason: 'length' }, { providerId: 'p', outcome: 'ok' }] })
             assert.deepEqual([t[0].id, t[0].out.length, t[0].outLen, t[0].err.length, t[0].finish, t[1]], ['k#1', 400, 500, 400, 'length', { id: 'p', outcome: 'ok', errorType: '', ms: 0, error: '' }])
             assert.deepEqual(triedOf(null), [])
+        })
+
+        it('截斷不切斷代理對(EXT-42):逐家之錯誤 160、失敗者之原文 400 與錯誤輸出末 400、單棒之錯誤 200、歸為截止者之原因(斷網、到點)120', async () => {
+            const failed = (more) => triedOf({ tried: [{ outcome: 'fail', ...more }] })[0]
+            await assertCutAtChar('逐家之錯誤', (v) => failed({ error: v }).error, 160)
+            await assertCutAtChar('失敗者之原文', (v) => failed({ stdout: v }).out, 400)
+            // 錯誤輸出取末段:切點落在代理對中間者少取一個碼元,代理對恰在上限內者照收
+            assert.equal(failed({ stderr: `${'頭'.repeat(40)}\u{1F600}${'尾'.repeat(399)}` }).err, '尾'.repeat(399))
+            assert.equal(failed({ stderr: `${'頭'.repeat(40)}\u{1F600}${'尾'.repeat(398)}` }).err, `\u{1F600}${'尾'.repeat(398)}`)
+            const call = async (reply, opt = {}) => {
+                const entries = []
+                const r = await extractAiCall(fakeAi({ reply: () => ({ ok: false, tried: [], ...reply }) }), { stage: 'x', seat: SEAT, prompt: 'p', parse, check, onCall: (e) => entries.push(e), ...opt })
+                return { r, entry: entries[0] }
+            }
+            await assertCutAtChar('單棒之錯誤', async (v) => (await call({ error: v })).entry.error, 200)
+            const causeOf = async (reply, opt) => {
+                const { r } = await call(reply, opt)
+                assert.equal(r.stopped, true)
+                return r.cause
+            }
+            await assertCutAtChar('斷網之原因', (v) => causeOf({ error: v, netDown: true }), 120)
+            await assertCutAtChar('到點之原因', (v) => {
+                let asked = 0
+                return causeOf({ error: v }, { shouldStop: () => asked++ > 0 }) // 送出前未到點、回來時已到點
+            }, 120)
         })
     })
 
@@ -154,6 +189,9 @@ describe('unit-extract-aicall', function() {
             assert.deepEqual(verdictFieldsOf({ verdict: ' SUPPORTED ', reason: ' 出處\n第二段　 直接陳述 ' }), { verdict: 'supported', reason: '出處 第二段 直接陳述' })
             assert.deepEqual(verdictFieldsOf({ verdict: 3, reason: null }), { verdict: '3', reason: '' })
             assert.deepEqual([null, 'x', undefined, []].map(verdictFieldsOf), [null, null, null, null])
+            // 理由之型別與長度:數字轉字串、未給為空字串、逾 200 字者不截(截斷由各使用處定)
+            const reasons = [5, 0, undefined, '甲\t乙\u{3000}丙\r\n丁\u{00A0}戊', '長'.repeat(250)]
+            assert.deepEqual(reasons.map((reason) => verdictFieldsOf({ verdict: 'x', reason }).reason), ['5', '0', '', '甲 乙 丙 丁 戊', '長'.repeat(250)])
             assert.equal(VERDICT_MIN_REASON, 10)
         })
 
@@ -174,18 +212,27 @@ describe('unit-extract-aicall', function() {
             const c = panelCallOf({ call: async () => ({ ok: true, json: { checks: [] }, providerId: 'p', stopped: false }) })
             assert.deepEqual(await c('s', {}, 'x'), { ok: true, data: { checks: [] }, providerId: 'p', stop: false })
             assert.deepEqual(await panelCallOf({ call: () => null })('s', {}, 'x'), { ok: undefined, data: undefined, providerId: undefined, stop: undefined })
-            const thrower = panelCallOf({ call: () => {
-                throw new Error('同步拋出')
-            } })
+            const thrower = panelCallOf({
+                call: () => {
+                    throw new Error('同步拋出')
+                }
+            })
             assert.throws(() => thrower('s', {}, 'x'), /同步拋出/, '同步拋出(非拒絕之 Promise)')
             const seen = []
             await assert.rejects(runPanelPage({
-                local: [{ index: 1, key: 'k' }], buildPrompt: () => 'p', shufflePrefix: 't', stages: ['s1', 's2', 's3'], seats: { first: {}, second: {} }, votesOf: () => new Map(),
-                call: panelCallOf({ call: (stage) => {
-                    seen.push(stage)
-                    if (stage === 's1') throw new Error('第一席同步拋出')
-                    return { ok: true }
-                } }),
+                local: [{ index: 1, key: 'k' }],
+                buildPrompt: () => 'p',
+                shufflePrefix: 't',
+                stages: ['s1', 's2', 's3'],
+                seats: { first: {}, second: {} },
+                votesOf: () => new Map(),
+                call: panelCallOf({
+                    call: (stage) => {
+                        seen.push(stage)
+                        if (stage === 's1') throw new Error('第一席同步拋出')
+                        return { ok: true }
+                    }
+                }),
             }), /第一席同步拋出/)
             assert.deepEqual(seen, ['s1'], '第二席未被呼叫')
             assert.equal(PANEL_UNSURE, 'unsure')

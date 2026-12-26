@@ -14,6 +14,7 @@
 //   本檔要的正是「某位置起之一個字面＋洞以樣本值代入」,故留此四件(只供本檔;以 lexSource 之 code 為輸入,註解已去)。
 // 執行:自套件根 node <mocha> test/unit-extract-log-contract.test.mjs(暫存 test/_tmp/extract-log-contract-<pid>,測完即刪;真 LMDB、AI 為替身)
 
+/* eslint no-template-curly-in-string: "off" -- 表中之字樣即原始碼內樣板字串之字面 */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -24,7 +25,7 @@ import { EXTRACT_LOG_KNOWN, EXTRACT_LOG_MUST_SEE, EXTRACT_LOG_PARSE, EXTRACT_REP
 import { REJECT_BY_KEYS } from '../src/core/rejectKinds.mjs'
 import { createExtractObject, EXTRACT_STAGE_KEYS } from '../src/extractObject.mjs'
 import { resolveExtractSettings, extractWarningsOf } from '../src/core/extractSettings.mjs'
-import { lexSource, memStore, sourceFilesOf } from './tools/captureForTest.mjs'
+import { lexSource, sourceFilesOf } from './tools/captureForTest.mjs'
 import { recLog, mkEnvIn, runStage, scriptAi, draftAll, onlyFirst, fixedClock, addNotes } from './tools/extractKit.mjs'
 import { PKG_ROOT, tmpRoot, removeRoots, resetConceptFold, logsOf, fileLogFactory, landNote, buildTestExtractor, seedNotes, subReport } from './tools/extractTestKit.mjs'
 
@@ -195,7 +196,9 @@ const siteTable = (c) => [
     { file: 'stages/extractChain.mjs', has: '${tag} ${stage} 全鏈失敗：', n: 1, samples: c.tags.map((t) => [`${t} 整合 全鏈失敗：替身失敗`, 'known']) },
     // 各 pass 之結果:pass 名與截止之說法在運算式內(MODE_WORD、stopWord)
     {
-        file: 'stages/extractChain.mjs', has: '${MODE_WORD[mode]}', n: 1,
+        file: 'stages/extractChain.mjs',
+        has: '${MODE_WORD[mode]}',
+        n: 1,
         samples: Object.values(c.modeWords).flatMap((w) => [[`提煉[甲]：${w}失敗（替身失敗）`, 'known'], [`提煉[甲]：${w}失敗（替身失敗）——專步連續失敗 1 次，退避 1 天後再試`, 'known'], [`提煉[甲]：${w}${c.stopBudget}`, 'known'], [`提煉[甲]：${w}${c.stopNet}`, 'must']]),
     },
     { file: 'stages/extractChain.mjs', has: '提煉降級[', n: 2, cls: 'known' },
@@ -211,9 +214,11 @@ const siteTable = (c) => [
     { file: 'stages/extractChain.mjs', has: '提煉手改另存[', n: 1, cls: 'must' },
     { file: 'stores/coreProjection.mjs', has: '提煉手改另存[', n: 2, cls: 'must' },
     { file: 'stores/coreProjection.mjs', has: '提煉分身合併[', n: 1, cls: 'must' },
-    // 維護失敗:逐核心、內容鍵快取、推定判定快取、關聯影響收尾、關聯影響留待(逐核心隔離)
-    { file: 'stages/extractMaintain.mjs', has: '提煉維護失敗[', n: 4, cls: 'must' },
+    // 維護失敗:逐核心、內容鍵快取、推定判定快取、關聯影響收尾、關聯影響留待(逐核心隔離)、投影補做(逐核心隔離)
+    { file: 'stages/extractMaintain.mjs', has: '提煉維護失敗[', n: 5, cls: 'must' },
     { file: 'stores/contentCache.mjs', has: '提煉維護失敗[', n: 1, cls: 'must' },
+    // 狀態已寫入而上一版未能更新(寫入仍算完成;上一版維持更早之一份)
+    { file: 'stores/coreStore.mjs', has: '提煉維護失敗[', n: 1, cls: 'must' },
     { file: 'stages/extractMaintain.mjs', has: '提煉出處懸空：', n: 1, cls: 'must' },
     { file: 'stages/extractMaintain.mjs', has: '提煉內容變更守門：', n: 1, cls: 'must' },
     // 狀態還原(選中之載入與維護段各一;同字樣)、狀態檔熔斷(維護段)、壞檔無上一版之隔離(維護段)、修復失敗(選中之載入)
@@ -318,10 +323,19 @@ describe('unit-extract-log-contract', function() {
         // 階段逾時間預算:提煉為多工作管線之末段,前段耗盡整輪預算 → 管線不再開工提煉段(管線之核心件發出)
         {
             const log = recLog()
-            const pipe = W.definePipeline({ name: '知識提煉', log, deadlineMs: 20, deps: {}, stages: [{ name: '前段', run: async () => {
-                await new Promise((r) => setTimeout(r, 60))
-                return stdReport()
-            } }, createExtractObject()] })
+            const pipe = W.definePipeline({
+                name: '知識提煉',
+                log,
+                deadlineMs: 20,
+                deps: {},
+                stages: [{
+                    name: '前段',
+                    run: async () => {
+                        await new Promise((resolve) => setTimeout(resolve, 60))
+                        return stdReport()
+                    }
+                }, createExtractObject()]
+            })
             await W.runPipeline(pipe, { log })
             runs.deadline = { lines: log.lines, reps: [] }
         }
@@ -437,6 +451,12 @@ describe('unit-extract-log-contract', function() {
                 assert.ok(l, name)
                 assert.equal(visible(l), true, `須見:${l}`)
             }
+        })
+
+        it('略過本輪(整輪未跑)之原因為抓取套件之必看字樣者,於本套件之必看字樣亦命中(逐項代入「略過本輪：」之行)', () => {
+            assert.ok(CORE_LOG_MUST_SEE.length >= 5, `前提:抓取套件之必看字樣 ${CORE_LOG_MUST_SEE.length} 項`)
+            const missed = CORE_LOG_MUST_SEE.filter((w) => !MUST_SEE.test(`WARN 管道[知識提煉] 略過本輪：${w.replace(/\\/g, '')}`))
+            assert.deepEqual(missed, [])
         })
 
         it('全部情境之實際 WARN／ERROR 行皆出自已歸類之發出點(字面之片段依序吻合;運算式處容任意字樣),或為管線核心件與總組裝共用件之字樣(略過本輪、階段略過、啟動期檢核)', () => {

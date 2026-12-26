@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
 import { seedCore, SEATS, ANN, keepAll, verdictOn, seatAi as fakeAi, scriptAi, draftAll, mkEnvIn, runStage, readState, fixedClock } from './tools/extractKit.mjs'
-import { tmpRoot, removeRoots, resetConceptFold, PKG_ROOT } from './tools/extractTestKit.mjs'
+import { tmpRoot, removeRoots, resetConceptFold, PKG_ROOT, assertLockRelease } from './tools/extractTestKit.mjs'
 import { STATUS } from '../src/core/capturePackage.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { TERMINAL_OPS, TERMINAL_OP_LABELS, DELTA_OPS, CONSOLIDATE_OPS, DISSOLVED_RETRACT_REASON, findItem, checkInvariants, reviveItems } from '../src/stores/coreState.mjs'
@@ -29,6 +29,8 @@ import { checkCore } from '../src/standards/coreStandards.mjs'
 import { CORE_FIX_STDS } from '../src/standards/coreStockFix.mjs'
 import { planCoreStockFix, applyCoreStockFix, readCoreStockLedger, rollbackCoreStockFix } from '../src/standards/stockFix.mjs'
 import { EXTRACT_UNGATED_WRITE_ENTRIES } from '../src/standards/registry.mjs'
+import { stockHashOf } from '../src/standards/supportStock.mjs'
+import { CONTENT_CACHE_FILE } from '../src/stores/extractFiles.mjs'
 import { reviveClaims, REVIVE_GATE_STDS } from '../src/ops/reviveClaims.mjs'
 
 let TMP = ''
@@ -53,7 +55,10 @@ const OLD_ESSENCE = '星雲之面貌取決於其與恆星之關係'
  */
 function baseState() {
     return seedCore({
-        coreId: 'nb', concept: '星雲', batch: SEED_BATCH, at: AT,
+        coreId: 'nb',
+        concept: '星雲',
+        batch: SEED_BATCH,
+        at: AT,
         ops: [
             { op: 'add', ref: 'a', kind: 'rule', text: '暗星雲會遮蔽其後方之星光', basis: '觀測', sources: ['N0'], ...ANN },
             { op: 'add', kind: 'rule', text: '發射星雲因鄰近熱星照射而發光', basis: '觀測', sources: ['N0'], ...ANN },
@@ -151,9 +156,9 @@ const H = Object.freeze({
     undo: 'rollbackCoreStockFix:不過納入閘亦不驗不變式',
     revive: 'reviveClaims:過閘 REVIVE_GATE_STDS',
 })
-const NO_INVERSE_TERMINAL = '無逆操作：終態(superseded／retracted)不可逆(stores/coreState 檔頭【操作語意】⑤;不變式「終態項被改動」,EXT-02);'
-    + '唯一例外為可還原之撤回(⑱ reviveItems,只收 REVIVABLE_RETRACT 之主張);存量處置之修法只 ES3／ES5(CORE_FIX_STDS),'
-    + '其回退不涉終態操作,其後之改寫只報衝突、不覆寫(stockFix 檔頭【回退＝撤銷】);README §13〈無逆操作之件〉之人工取回(regenCore 之封存)為唯一出路'
+const NO_INVERSE_TERMINAL = '無逆操作：終態(superseded／retracted)不可逆(stores/coreState 檔頭【操作語意】⑤;不變式「終態項被改動」,EXT-02);' +
+    '唯一例外為可還原之撤回(⑱ reviveItems,只收 REVIVABLE_RETRACT 之主張);存量處置之修法只 ES3／ES5(CORE_FIX_STDS),' +
+    '其回退不涉終態操作,其後之改寫只報衝突、不覆寫(stockFix 檔頭【回退＝撤銷】);README §13〈無逆操作之件〉之人工取回(regenCore 之封存)為唯一出路'
 
 /**
  * 涵蓋表(凍結):每格 { op, at, refs };refs 之一筆為 { file, it }(既有案;it 為該檔 it 標題之子字串)、{ here }(本檔之案)、
@@ -172,7 +177,9 @@ const COVERAGE = Object.freeze([
     { op: 'retract', at: 'pending', refs: [{ here: H.pending }, { file: F.wf, it: '待審逾上限丟最舊', note: '終審失敗 → 撤回存待審,逾上限丟最舊之提案' }] },
     { op: 'retract', at: 'reject', refs: [{ here: H.reject }, { file: F.std, it: '不得有流程用語', note: '理由外洩 → 納入閘不採' }, { file: F.std, it: '守門之拒收與納入閘之不合皆入 rejected', note: '只見索引行之目標 → 守門拒' }] },
     {
-        op: 'retract', at: 'restore', refs: [
+        op: 'retract',
+        at: 'restore',
+        refs: [
             { here: H.revive }, { file: F.stage, it: '存量覆核撤回之主張 → 還原' }, { file: F.stage, it: '還原後不過檢定標準子集' }, { file: F.stage, it: '出處筆記還原即還原', note: 'ES8 之撤回於出處筆記還原時由維護還原' },
             { na: '無逆操作：AI 差量之撤回(RETRACT_REASONS:離題、無出處支持、同篇誤配、重複)不可還原——reviveItems 只收 REVIVABLE_RETRACT(程式撤回之理由;coreState ⑱、ops/reviveClaims【規則】①)' },
             { here: H.noInverse },
@@ -181,7 +188,9 @@ const COVERAGE = Object.freeze([
     // ── 合併(merge;只在整併模式) ──
     { op: 'merge', at: 'apply', refs: [{ here: H.apply }, { file: F.stage, it: '整併嘗試記入失敗帳' }, { file: F.wf, it: '覆核合併稿' }] },
     {
-        op: 'merge', at: 'pending', refs: [
+        op: 'merge',
+        at: 'pending',
+        refs: [
             { na: '不適用：merge 只在整併模式(CONSOLIDATE_OPS;不在 DELTA_OPS)——整併之不可逆操作漏裁決本次不採、終審失敗整份不套、出處支持覆核未完成本次不採(workflow/runPass 終審段「整併之不可逆操作不入待審」與出處支持段);待審裁決以增量模式套用(workflow/pending 之 applyCtx mode delta),merge 不在其操作集' },
             { here: H.pending }, { file: F.stage, it: '整併之合併本次不採' }, { file: F.wf, it: '無待審可存' },
         ],
@@ -203,7 +212,9 @@ const COVERAGE = Object.freeze([
     { op: 'essence', at: 'pending', refs: [{ here: H.essencePending }] },
     { op: 'essence', at: 'reject', refs: [{ here: H.reject }, { file: F.core, it: '本質為硬上限' }, { file: F.wf, it: '補丁使本質由合格變超限' }] },
     {
-        op: 'essence', at: 'restore', refs: [
+        op: 'essence',
+        at: 'restore',
+        refs: [
             { here: H.undo, note: '存量處置(ES3)之本質改寫由回退寫回' }, { file: F.stock, it: '回退寫回處置前之狀態' },
             { na: '無逆操作：3+3 之本質改寫無程式之逆——前一版只入本質沿革(不變式「本質改寫未入沿革」;coreState checkInvariants)供人工取回;還原撤回亦不改回本質(ops/reviveClaims【規則】③「本質不自動改回,由本質專步重寫」)' },
         ],
@@ -505,6 +516,9 @@ describe('unit-extract-irreversible', function() {
             const s2 = readState(env, rec.id)
             // 規則(reviveClaims【規則】②):未過閘者不動(仍為撤回)
             assert.deepEqual([statusOf(s2, 'C2'), statusOf(s2, 'C3')], ['retracted', 'active'])
+            // 規則(reviveClaims @returns:ok 為有還原或續作者):所指者皆未過閘 → ok false、無版本
+            const none = await reviveClaims(deps, { core: rec.id, ids: ['C2'], by: '值班員', ruling: '原文即載此觀測' })
+            assert.deepEqual([none.ok, none.version, none.revived, none.errors.map((e) => e.id)], [false, null, [], ['C2']])
             // 補齊銳評(簡體照留)→ 同一條照還原:擋下之因只在閘之標準
             const fixed = structuredClone(s2)
             fixed.claims.find((c) => c.id === 'C2').critique = ANN.critique
@@ -515,7 +529,74 @@ describe('unit-extract-irreversible', function() {
             const s3 = readState(env, rec.id)
             // 規則(reviveClaims【規則】④:主張之沿革記 revive);ES3 不在閘——簡體文字照留(交存量處置)
             assert.deepEqual([statusOf(s3, 'C2'), findItem(s3, 'C2').item.history.at(-1).op, findItem(s3, 'C2').item.text], ['active', 'revive', '主張 y2 之观测'])
+            // 規則(reviveClaims【規則】③:裁示紀錄之雜湊以還原後之狀態計):出處之 md 讀不到者,其內容鍵以空字串計
+            const again = applyDelta(s3, { ops: [{ op: 'retract', id: 'C3', reason: '覆核無出處支持' }] }, { batch: [], at: AT, program: true, onlyOps: ['retract'] })
+            fs.writeFileSync(file, JSON.stringify(again.state), 'utf8')
+            const [nid] = findItem(again.state, 'C3').item.sources
+            fs.rmSync((await env.stores.notes.get(nid)).file)
+            const r3 = await reviveClaims(deps, { core: rec.id, ids: ['C3'], by: '值班員', ruling: '原文即載此觀測' })
+            assert.deepEqual([r3.revived, r3.errors], [['C3'], []])
+            const c3 = findItem(readState(env, rec.id), 'C3').item
+            assert.equal((await env.stores.checks.get(`claim:${rec.id}:C3`)).hash, stockHashOf(c3, [nid], () => ''))
         })
+    })
+
+    it('reviveClaims:執行鎖釋放失敗 → errors 末項寫明({ id:\'\', why })、ok 與其餘欄位不變;本體拋錯者拋出新錯誤(附說明、cause 為原值)(釋放成功者回傳不變)', async () => {
+        await assertLockRelease(`${TMP}/revive-release`, async (lockFile, hurt) => {
+            const env = mkEnv(['y1', 'y2', 'y3'].map((id) => ({ id, concepts: ['星雲'] })))
+            const rec = await seedNebula(env)
+            const pr = applyDelta(readState(env, rec.id), { ops: [{ op: 'retract', id: 'C2', reason: '覆核無出處支持' }] }, { batch: [], at: AT, program: true, onlyOps: ['retract'] })
+            assert.deepEqual(pr.rejected, [])
+            fs.writeFileSync(`${env.dirs.coreState}/${rec.id}.state.json`, JSON.stringify(pr.state), 'utf8')
+            const stores = hurt ? { ...env.stores, cores: { ...env.stores.cores, select: () => Promise.reject(hurt.value) } } : env.stores
+            const deps = { stores, dirs: env.dirs, domain: env.domains.extract, clock: fixedClock('2026-10-30') }
+            // C9 不存在:errors 本有一項,釋放失敗之說明接於其後
+            const r = await reviveClaims(deps, { core: rec.id, ids: ['C2', 'C9'], by: '值班員', ruling: '原文即載此觀測', ...(lockFile ? { lockFile } : {}) })
+            assert.deepEqual([r.ok, r.revived, r.errors[0].id], [true, ['C2'], 'C9'])
+            return r
+        }, 'errors')
+    })
+
+    it('reviveClaims:出處之 md 一時讀不到者再取一次,受檢雜湊與平常相同;一直讀不到者拋出而什麼都沒寫', async () => {
+        const env = mkEnv(['y1', 'y2', 'y3'].map((id) => ({ id, concepts: ['星雲'] })))
+        const rec = await seedNebula(env)
+        const file = `${env.dirs.coreState}/${rec.id}.state.json`
+        const pr = applyDelta(readState(env, rec.id), { ops: [{ op: 'retract', id: 'C2', reason: '覆核無出處支持' }] }, { batch: [], at: AT, program: true, onlyOps: ['retract'] })
+        assert.deepEqual(pr.rejected, [])
+        const text = JSON.stringify(pr.state)
+        const [nid] = findItem(pr.state, 'C2').item.sources
+        const md = path.resolve((await env.stores.notes.get(nid)).file)
+        const deps = { stores: env.stores, dirs: env.dirs, domain: env.domains.extract, clock: fixedClock('2026-10-30') }
+        const real = fs.readFileSync
+        /** 還原一次;該 md 之第 from～to 次讀取失敗 → { hash, reads } */
+        const run = async (from, to) => {
+            fs.writeFileSync(file, text, 'utf8')
+            fs.rmSync(`${env.dirs.state}/${CONTENT_CACHE_FILE}`, { force: true }) // 有快取者不讀 md
+            let reads = 0
+            fs.readFileSync = (f, ...rest) => {
+                if (typeof f === 'string' && path.resolve(f) === md && ++reads >= from && reads <= to) throw Object.assign(new Error('注入：讀不到'), { code: 'EBUSY' })
+                return real(f, ...rest)
+            }
+            try {
+                const r = await reviveClaims(deps, { core: rec.id, ids: ['C2'], by: '值班員', ruling: '原文即載此觀測' })
+                assert.deepEqual([r.revived, r.errors], [['C2'], []])
+            }
+            finally {
+                fs.readFileSync = real
+            }
+            return { hash: (await env.stores.checks.get(`claim:${rec.id}:C2`)).hash, reads }
+        }
+        await assert.rejects(run(1, Infinity), /注入：讀不到/)
+        assert.deepEqual([fs.readFileSync(file, 'utf8'), await env.stores.checks.get(`claim:${rec.id}:C2`) ?? null], [text, null])
+        // 裁示紀錄寫不進者:等到其失敗才決定,狀態不動
+        const checks = Object.assign(Object.create(env.stores.checks), { replace: () => Promise.reject(new Error('注入：紀錄寫不進')) })
+        await assert.rejects(reviveClaims({ ...deps, stores: { ...env.stores, checks } }, { core: rec.id, ids: ['C2'], by: '值班員', ruling: '原文即載此觀測' }), /注入：紀錄寫不進/)
+        assert.equal(fs.readFileSync(file, 'utf8'), text)
+        const usual = await run(0, 0)
+        assert.ok(usual.reads > 0 && usual.hash, '前提：還原時讀出處之 md')
+        // 裁示紀錄載明原撤回理由(中斷後之續作據以寫待判之處置方式)
+        assert.match((await env.stores.checks.get(`claim:${rec.id}:C2`)).results.ES9.reason, /（撤回理由 覆核無出處支持）/)
+        for (let k = 1; k <= usual.reads; k++) assert.equal((await run(k, k + 1)).hash, usual.hash, `第 ${k}、${k + 1} 次讀不到`)
     })
 
     describe('涵蓋表之守門與判準自檢', function() {
@@ -572,7 +653,7 @@ describe('unit-extract-irreversible', function() {
             // 規則(格之操作與處境須在全集內)
             assert.deepEqual(coverageProblemsOf([...ok, { op: 'c', at: 'x', refs: [{ na: '不適用：x' }] }], o), ['未知之格：c×x'])
             // 規則(標題字面之讀法:只認 it 之第一個引數為字串字面者;跳脫之引號不截斷標題)
-            assert.deepEqual(itTitlesOf(`${'i'}t('含 \\'引號\\' 之標題', () => {})\nsubm${'i'}t('非 it')\n${'i'}t(name, () => {})`), ["含 \\'引號\\' 之標題"])
+            assert.deepEqual(itTitlesOf(`${'i'}t('含 \\'引號\\' 之標題', () => {})\nsubm${'i'}t('非 it')\n${'i'}t(name, () => {})`), ['含 \\\'引號\\\' 之標題'])
         })
     })
 })

@@ -9,17 +9,23 @@ import { withdrawSources, holdItems, findItem } from '../src/stores/coreState.mj
 import { ES8, orphanCandidatesOf, orphanHashOf, orphanNeedsOf, checkOrphanVerdictOf, sameOrphan, seatOrphanVotesOf, packOrphanPages, agreedLabelsOf, runOrphanCheck } from '../src/standards/orphanCheck.mjs'
 import { runOrphanPass } from '../src/workflow/orphanPass.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
-import { seedCore, ANN, panelCall, panelAi } from './tools/extractKit.mjs'
+import { seedCore, ANN, panelCall, panelAi, assertCutAtChar } from './tools/extractKit.mjs'
 
 const AT = '2026-10-05T10:00:00+08:00'
 const B = [{ code: 'N1', id: 'n1' }, { code: 'N2', id: 'n2' }, { code: 'N3', id: 'n3' }]
 /** 三條主張各引一篇;n1 刪除後 C1 失撐 */
 const orphaned = () => {
-    const s = seedCore({ coreId: 'k', concept: '動量', ops: [
-        { op: 'add', kind: 'rule', text: '動量於美股可持續 3 到 12 個月', sources: ['N1'], ...ANN },
-        { op: 'add', kind: 'rule', text: '動量崩潰多發生於空頭反轉', sources: ['N2'], ...ANN },
-        { op: 'add', kind: 'rule', text: '交易成本侵蝕動量報酬', sources: ['N3'], ...ANN },
-    ], batch: B, at: AT })
+    const s = seedCore({
+        coreId: 'k',
+        concept: '動量',
+        ops: [
+            { op: 'add', kind: 'rule', text: '動量於美股可持續 3 到 12 個月', sources: ['N1'], ...ANN },
+            { op: 'add', kind: 'rule', text: '動量崩潰多發生於空頭反轉', sources: ['N2'], ...ANN },
+            { op: 'add', kind: 'rule', text: '交易成本侵蝕動量報酬', sources: ['N3'], ...ANN },
+        ],
+        batch: B,
+        at: AT
+    })
     return withdrawSources(s, { withdraw: [{ id: 'n1', title: '筆記一' }], at: AT }).state
 }
 const vote = (seat, provider, v) => ({ seat, provider, verdict: v })
@@ -129,6 +135,56 @@ describe('unit-extract-orphan', function() {
         assert.deepEqual([all.ok, /全部受檢項皆缺票或同一供應者/.test(all.error), all.retry, all.state], [false, true, ['C1', 'C2'], two])
         const part = await runOrphanPass({ ...base, seats: { first: { use: 'a' }, second: { use: 'b' }, third: { use: 'c' } } })
         assert.deepEqual([part.ok, part.retry, part.stats.orphanRetracted, findItem(part.state, 'C1').item.status], [true, ['C2'], 1, 'retracted'], '第 1 項由第三席成立 → 撤回;第 2 項同一供應者 → 重試')
+    })
+
+    // ── 截斷後入庫、落檔者不切斷代理對(EXT-42):半個字元會使整筆寫入失敗 ──
+    describe('截斷不切斷代理對(EXT-42)', () => {
+        const seats = { first: { use: 'a' }, second: { use: 'b' }, third: { use: 'c' } }
+        const NONE = { index: 1, verdict: 'none', reason: '候選筆記皆未涉及此主張' }
+        const pass = (state, reply, provider) => runOrphanPass({ state, concept: '動量', ids: ['C1'], domain: createExtractDomain({}), seats, ai: panelAi((stage) => ({ checks: [reply(stage)] }), { provider }), notesById: new Map(state.consumed.map((id) => [id, { id, title: id }])), contentOf: () => '內容', at: AT })
+        /** 第一席判無支持、第二席判受支持、第三席不確定:判不了;第一席之供應者名即細節起首之文字 */
+        const split = (stage) => (stage === 'c' ? { index: 1, verdict: 'unsure' } : (stage === 'b' ? { index: 1, verdict: 'supported', by: ['S1'], reason: '該筆記直接陳述此主張' } : NONE))
+        const providerAs = (v) => (stage) => (stage === 'a' ? v : stage)
+
+        it('判定結果之細節(皆無支持之理由、判不了之各席票):300 字', async () => {
+            const check = async (reply, provider) => (await runOrphanCheck({ items: [{ key: 'C1', text: '甲' }], notes: ['n2'], concept: '動量', contentOf: () => '內容', titleOf: (n) => n, buildPrompt: createExtractDomain({}).buildOrphanCheckPrompt, seats, call: panelCall((stage) => ({ checks: [reply(stage)] }), { provider }) })).results.get('C1')
+            await assertCutAtChar('皆無支持之理由', async (v) => {
+                const r = await check(() => ({ ...NONE, reason: v }), 'stage')
+                assert.equal(r.status, 'none')
+                return r.detail
+            }, 300)
+            await assertCutAtChar('判不了之各席票', async (v) => {
+                const r = await check((stage) => split({ orphan1: 'a', orphan2: 'b' }[stage] || 'c'), (stage) => (stage === 'orphan1' ? v : stage))
+                assert.equal(r.status, 'held')
+                return r.detail
+            }, 300)
+        })
+
+        it('檢核紀錄之理由(受他篇支持、皆無支持、判不了):200 字', async () => {
+            const reasonOf = (r, status) => {
+                assert.deepEqual([r.ok, r.checks[0]?.status], [true, status], r.error || '檢核紀錄之狀態')
+                return r.checks[0].reason
+            }
+            await assertCutAtChar('受他篇支持', async (nid) => {
+                const batch = [{ code: 'N1', id: 'n1' }, { code: 'N2', id: nid }]
+                const s = withdrawSources(seedCore({ coreId: 'k', concept: '動量', ops: [{ op: 'add', kind: 'rule', text: '甲', sources: ['N1'], ...ANN }, { op: 'add', kind: 'rule', text: '乙', sources: ['N2'], ...ANN }], batch, at: AT }), { withdraw: [{ id: 'n1', title: '筆記一' }], at: AT }).state
+                return reasonOf(await pass(s, () => ({ index: 1, verdict: 'supported', by: ['S1'], reason: '該筆記直接陳述此主張' })), 'pass')
+            }, 200)
+            await assertCutAtChar('皆無支持', async (v) => reasonOf(await pass(orphaned(), () => ({ ...NONE, reason: v })), 'violation'), 200)
+            await assertCutAtChar('判不了', async (v) => reasonOf(await pass(orphaned(), split, providerAs(v)), 'undetermined'), 200)
+            assert.match(reasonOf(await pass(orphaned(), split), 'undetermined'), /^有席位不確定：/, '判不了者以未成立原因之字樣起首')
+        })
+
+        it('補出處之日誌所列之筆記題名:120 字', async () => {
+            await assertCutAtChar('題名', async (title) => {
+                const s = orphaned()
+                const lines = []
+                const ai = panelAi(() => ({ checks: [{ index: 1, verdict: 'supported', by: ['S1'], reason: '該筆記直接陳述此主張' }] }))
+                const r = await runOrphanPass({ state: s, concept: '動量', ids: ['C1'], domain: createExtractDomain({}), seats, ai, notesById: new Map(s.consumed.map((id) => [id, { id, title }])), contentOf: () => '內容', at: AT, log: (l) => lines.push(l) })
+                assert.equal(r.ok, true, r.error)
+                return lines.map((l) => /——補出處（([\s\S]*)）$/.exec(l)?.[1]).find((x) => x !== undefined)
+            }, 120)
+        })
     })
 
     it('材料與分頁(終審 §3 D5c、D5d):候選筆記讀不到者不送審,可送者皆無支持時不撤回而待判(材料不可得);頁放不下 → 候選對半分;單篇仍放不下 → 該頁各項材料過大 → 待判', async () => {

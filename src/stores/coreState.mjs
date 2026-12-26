@@ -51,7 +51,9 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import { textValueOf as str, textListOf as strs, uniq, jsonClone as clone } from '../core/capturePackage.mjs'
+import { cutAtChar, textValueOf as str, textListOf as strs, uniq, jsonClone as clone } from '../core/capturePackage.mjs'
+import { wellFormedOf } from '../core/textSafe.mjs'
+import { stateShapeProblems } from './stateShape.mjs'
 
 /** 狀態格式版本:本套件只讀寫此版(normalizeState 遇其他版本即拒讀,不升級、不降級) */
 export const STATE_VERSION = 3
@@ -300,7 +302,7 @@ export function emptyState(meta = {}) {
 
 
 /**
- * 讀入之狀態形狀補齊(缺鍵補預設)與嚴格驗形(鍵在場而錯型別即拒);格式版本須為 STATE_VERSION,其他版本一律拒讀(本套件不升級、不降級、不轉換他種格式)
+ * 讀入之狀態形狀補齊(缺鍵補預設)與嚴格驗形(鍵在場而錯型別即拒;連同渲染與流程所讀之每一個內層欄位,形狀見 stores/stateShape);格式版本須為 STATE_VERSION,其他版本一律拒讀(本套件不升級、不降級、不轉換他種格式)
  *
  * @param {*} raw 輸入自檔案讀出之物件
  * @returns {Object} 回傳可用之狀態物件(新物件,不修改輸入)
@@ -318,7 +320,7 @@ export function normalizeState(raw) {
         throw e
     }
     const base = emptyState({ coreId: raw.coreId, concept: raw.concept, scope: raw.scope })
-    const s = { ...base, ...clone(raw) }
+    const s = { ...base, ...clone(wellFormedOf(raw)) }
     // 【嚴格驗形】鍵在場而錯型別＝壞檔(拋 CORRUPT_STATE_CODE;核心儲存分流為 corrupt、以上一版還原);缺鍵補預設(舊碼寫出之狀態檔缺後加之鍵,同一格式版本)。
     //   錯形狀若靜默補成空值,下次存檔即永久遺失該集合,不變式以已清空之前像比對亦過——故不補、只拒
     const bad = []
@@ -330,9 +332,9 @@ export function normalizeState(raw) {
     // 爭議覆核之結案紀錄(檢定標準 ES14;記帳欄位,只在有覆核時出現);關聯變更之影響(ES10;⑰):夥伴候選、關聯變更之重審項、經夥伴入批之邊(只在開啟後出現);隔離(⑲)
     for (const k of ['doubtChecks', 'partners', 'impactRecheck', 'via', 'held', 'srcExcluded']) want(k, isobj, '物件')
     for (const k of ['version', 'rev', 'lastConsolidated']) want(k, (v) => Number.isInteger(v) && v >= 0, '非負整數')
-    for (const k of ['coreId', 'concept', 'updatedAt', 'proposedAt']) want(k, (v) => typeof v === 'string', '字串')
+    for (const k of ['coreId', 'concept', 'scope', 'updatedAt', 'proposedAt']) want(k, (v) => typeof v === 'string', '字串')
     want('lineage', (v) => v === null || isobj(v), 'null 或物件')
-    if (isarr(s.seenConflicts) && s.seenConflicts.some((x) => typeof x !== 'string')) bad.push('seenConflicts 之元素應為字串')
+    if (!bad.length) bad.push(...stateShapeProblems(s))
     if (bad.length) {
         const e = new Error(`核心狀態檔錯形狀（${bad.slice(0, 3).join('；')}）`)
         e.code = CORRUPT_STATE_CODE
@@ -627,7 +629,7 @@ export function holdItems(state, entries, o = {}) {
         if (!h || h.key !== 'claims' || TERMINAL_SET.has(h.item.status)) continue
         if (!isobj(s.held)) s.held = {}
         if (!s.held[id]) out.push(id)
-        s.held[id] = { std: str(e.std), at: str(o?.at), why: str(e.why).slice(0, 300), ...(str(e.hash) ? { hash: str(e.hash) } : {}) }
+        s.held[id] = { std: str(e.std), at: str(o?.at), why: cutAtChar(str(e.why), 300), ...(str(e.hash) ? { hash: str(e.hash) } : {}) }
     }
     return { state: s, held: out }
 }

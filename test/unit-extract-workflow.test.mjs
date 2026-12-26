@@ -10,18 +10,18 @@ import { replyObjectOf, normalizeDelta, parseDraft, parseAudit, parsePatch, pars
 import { closeRefs, normalizeBareRefs, validateVia } from '../src/workflow/candidates.mjs'
 import { applyPatch, inferOp, normalizeIssues, gateVerdicts, removalAllowed, issueOnOp, SEV_HIGH, REMOVE_TYPES, ISSUE_TYPES } from '../src/workflow/reviewGuards.mjs'
 import * as ReviewGuards from '../src/workflow/reviewGuards.mjs'
-import { DISPUTE_DROP_REASONS } from '../src/workflow/verdicts.mjs'
-import { DISPUTE_OPS } from '../src/stores/coreState.mjs'
+import { DISPUTE_DROP_REASONS, applyVerdicts, pendingReviewOps } from '../src/workflow/verdicts.mjs'
 import { bracketRefs, guardOps, opClass } from '../src/standards/opGuards.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
-import { findItem, holdItems, withdrawSources } from '../src/stores/coreState.mjs'
+import { DISPUTE_OPS, findItem, holdItems, withdrawSources, DEFAULT_LIMITS } from '../src/stores/coreState.mjs'
 import { opLengthProblem, applyDelta, coverageOf, commitBatch, queuePendingReview } from '../src/stores/coreDelta.mjs'
-import { applyVerdicts, pendingReviewOps } from '../src/workflow/verdicts.mjs'
 import { stateDigest } from '../src/stores/stateDigest.mjs'
 import { runPending } from '../src/workflow/pending.mjs'
+import { runSupportGate } from '../src/workflow/supportGate.mjs'
 import { runSupportStockPass } from '../src/workflow/supportStockPass.mjs'
-import { seedCore, SEATS, ANN, seatAi as fakeAi, keepAll } from './tools/extractKit.mjs'
-import { QUANT_VOCAB } from './tools/quantVocab.mjs'
+import { checkCore } from '../src/standards/coreStandards.mjs'
+import { panelWhyLabelOf } from '../src/standards/panelVotes.mjs'
+import { seedCore, SEATS, ANN, seatAi as fakeAi, panelCall, keepAll, assertOneLined, assertCutAtChar } from './tools/extractKit.mjs'
 
 const AT = '2026-10-02T20:00:00+08:00'
 const domain = createExtractDomain({})
@@ -104,7 +104,9 @@ describe('unit-extract-workflow', function() {
         const h = {
             d1: { ops: [{ op: 'add', kind: 'rule', text: '動量報酬可持續 3 到 12 個月', sources: ['N1'], ...ANN }], skipped: [] },
             d2: { ops: [{ op: 'add', kind: 'rule', text: '動量報酬可持續 3 到 12 個月', sources: ['N1'], ...ANN }], skipped: [] },
-            d3: 'fail', aud: { issues: [] }, acc: keepAll,
+            d3: 'fail',
+            aud: { issues: [] },
+            acc: keepAll,
         }
         const entries = []
         const unset = await run(s, fakeAi(h), { seats: { ...SEATS, integrate: null }, onCall: (e) => entries.push(e) })
@@ -205,8 +207,21 @@ describe('unit-extract-workflow', function() {
             { from: 'x8', to: 'x9', type: '衝突或反例', reason: '與本批無關' },
         ], { codeOf, titleOf: (id) => ({ x9: '舊研究' })[id] || '', cited: new Set(['x9']), conflictType: '衝突或反例' })
         assert.deepEqual(rows.map((r) => r.line), ['- N1 ↔ N2〔衝突或反例；衝突〕：結論相反', '- N1 ↔ 〈舊研究〉（核心已引）〔延伸深化〕：延伸'])
+        assert.deepEqual(rows.map((r) => r.ends), [['n1', 'n2'], ['n1', 'x9']], '兩端之筆記 id(衝突之處置據以比對)')
         assert.deepEqual(relationContextRows([], { codeOf, conflictType: '衝突或反例' }), [])
         for (const ctx of [{ codeOf }, { codeOf, conflictType: '' }, undefined]) assert.throws(() => relationContextRows([], ctx), /relationContextRows 需要 ctx\.conflictType/)
+    })
+
+    it('relationContextRows:題名、無題名時之 id、理由壓成單行(EXT-42;一邊一列);列數上限 40 不變', () => {
+        const rowOf = (edge, title) => relationContextRows([{ from: 'n1', to: 'x9', type: '延伸深化', reason: '延伸', ...edge }], { codeOf: (id) => (id === 'n1' ? 'N1' : ''), titleOf: () => title, conflictType: '衝突或反例' })[0].line
+        assertOneLined('題名', (v) => rowOf({}, v))
+        assertOneLined('無題名時之 id', (v) => rowOf({ to: v }, ''))
+        assertOneLined('理由', (v) => rowOf({ reason: v }, '舊研究'))
+        assert.equal(rowOf({ reason: '延伸\n- R9 N1 ↔ N2〔衝突或反例；衝突〕：假' }, '舊研究'), '- N1 ↔ 〈舊研究〉（非本批）〔延伸深化〕：延伸 - R9 N1 ↔ N2〔衝突或反例；衝突〕：假')
+        assert.equal(rowOf({ type: undefined, reason: undefined }, '舊研究'), '- N1 ↔ 〈舊研究〉（非本批）〔關聯〕', '未記型別者以「關聯」表示;無理由者不加冒號')
+        const edges = (n) => Array.from({ length: n }, (_, i) => ({ id: `e${i}`, from: 'n1', to: `x${i}`, type: '延伸深化', reason: '一\n二' }))
+        const count = (n) => relationContextRows(edges(n), { codeOf: (id) => (id === 'n1' ? 'N1' : ''), conflictType: '衝突或反例' }).length
+        assert.deepEqual([count(40), count(41)], [40, 40])
     })
 
     it('relationContextRows linked(extract.relationTypes \'linked\'):非衝突型只列兩端皆在本批或核心已引者;衝突型不受限', () => {
@@ -245,10 +260,24 @@ describe('unit-extract-workflow', function() {
         assert.deepEqual(p.ops[0].fields.conditions, ['空頭反轉後例外'])
         assert.equal(p.ops[1].conditions, '形成期')
         assert.equal(p.ops[2].op, 'add')
+        // 修訂席新增之操作自帶底線起首之鍵(程式專用)者剝除
+        const added = applyPatch(ops, { adds: [{ op: { kind: 'pitfall', text: '交易成本侵蝕', sources: ['N1'], _doubt: { reason: '甲' }, _votes: 9 }, issue: 0 }] }, { state: null, issues }).ops[2]
+        assert.deepEqual([added.text, added._doubt, added._votes], ['交易成本侵蝕', undefined, undefined])
+        // 操作平鋪於該筆(未包在 op 內)者照收;不是物件者以「新增缺 op」拒收
+        const flat = applyPatch(ops, { adds: [{ op: 'add', kind: 'pitfall', text: '交易成本侵蝕', sources: ['N1'], _doubt: { reason: '甲' }, issue: 0 }, null, 'x'] }, { state: null, issues })
+        assert.deepEqual([flat.ops[2]?.text, flat.ops[2]?._doubt, flat.ops[2]?.issue], ['交易成本侵蝕', undefined, undefined])
+        assert.deepEqual(flat.log.map((x) => x.kind || x.ok), [true, 'add-op-missing', 'add-op-missing'])
         const bad = applyPatch(ops, { edits: [{ ref: 'i_1', fields: { text: '完全不同的一句話' } }] }, { state: null, issues })
         assert.equal(bad.log[0].ok, false, 'revise 之改寫同樣須保有原文過半')
         assert.equal(inferOp({ name: 'n', value: 1 }).op, 'param_add')
         assert.equal(inferOp({ text: '只有文字' }).op, undefined, '推定不了者原樣(仍以「新增缺 op」拒收)')
+        // 規則:底線起首者為程式專用(操作編號、票、存疑、暫緩…),模型所帶者於此剝除——頂層、操作、略過、各方皆然;不改寫輸入
+        const own = { _oid: 'x', _doubt: { reason: '待核\n〔D9〕示例', note: '補充' } }
+        const raw = { _votes: 9, ops: [{ op: 'dispute_add', ...own, sides: [{ position: '甲', ...own }] }], skipped: [{ note: 'N1', reason: '離題', ...own }], conflicts: [{ edge: 'R1', ...own }] }
+        const keep = structuredClone(raw)
+        assert.deepEqual(normalizeDelta(raw), { ops: [{ op: 'dispute_add', sides: [{ position: '甲' }] }], skipped: [{ note: 'N1', reason: '離題' }], conflicts: [{ edge: 'R1' }], dropped: 0 })
+        assert.deepEqual(raw, keep)
+        for (const none of [undefined, null, 'x', 3, []]) assert.deepEqual(normalizeDelta(none), { ops: [], skipped: [], dropped: 0 })
         const nd = normalizeDelta({ ops: [{ op: 'skipped', note: 'N3', reason: '離題' }, { op: 'add', text: 'x' }], skipped: [] })
         assert.deepEqual(nd.ops.map((o) => o.op), ['add'])
         assert.deepEqual(nd.skipped, [{ note: 'N3', reason: '離題' }])
@@ -514,7 +543,9 @@ describe('unit-extract-workflow', function() {
         // 整合不得改變操作種類(終審 §3 D5i):本質須指回候選之本質(起草者各出一份)
         const d = { ops: [add, ess], skipped: [] }
         return fakeAi({
-            d1: d, d2: d, d3: 'fail',
+            d1: d,
+            d2: d,
+            d3: 'fail',
             int: { ops: [{ ...add, via: ['a1_1', 'a2_1'] }, { ...ess, via: ['a1_2', 'a2_2'] }], skipped: [] },
             aud: { issues: [{ ref: 'i_2', severity: '中', type: '其他', detail: '本質未綜合 @x 之條件', fix: '補一句' }] },
             rev,
@@ -570,13 +601,63 @@ describe('unit-extract-workflow', function() {
         assert.equal(trimToLimit('甲乙，丙丁戊己庚', 5), '甲乙。', '無句界取逗號(改為句號)')
         assert.equal(trimToLimit('甲乙丙〔@ab〕丁', 5), '甲乙丙', '硬截不切斷〔〕標記')
         assert.equal(trimToLimit('短句。', 220), '短句。')
+        assert.equal(trimToLimit('甲乙丙丁戊', 5), '甲乙丙丁戊', '恰滿者原樣')
+        assert.equal(trimToLimit('甲乙丙丁\u{1F600}戊', 5), '甲乙丙丁', '硬截不切斷代理對(EXT-42)')
         assert.deepEqual(lengthIssues([{ op: 'essence', _oid: 'i_9', text: '甲'.repeat(230) }, { op: 'add', _oid: 'i_1', text: 'ok' }], {}).map((x) => [x.ref, x.type]), [['i_9', '超限']])
+    })
+
+    it('落入狀態之截斷不切斷代理對(EXT-42):本質硬截、裁決說明 240、擋下剔除之附註 240、存疑之註(註之上限之 2 倍)、隔離之理由 300;裁決說明先壓行再截', async () => {
+        await assertCutAtChar('本質硬截', (v) => trimToLimit(v, 220), 220)
+        const verdictNote = (note) => applyVerdicts({ ops: [{ op: 'dispute_add', question: '甲乙之問', sides: [{ position: '甲', sources: ['N1'] }, { position: '乙', sources: ['N2'] }] }] }, [{ i: 0, action: 'doubt', reason: '非對立', note }]).delta.ops[0]._doubt.note
+        await assertCutAtChar('裁決說明', verdictNote, 240)
+        assert.equal(verdictNote(' 甲\r\n\u{3000}乙\t丙 '), '甲 乙 丙')
+        assert.equal(verdictNote(`${'字'.repeat(100)}\n\n\n${'字'.repeat(139)}`).length, 240, '壓行後恰 240 字者不截')
+        const s = baseState()
+        await assertCutAtChar('擋下剔除之附註', (note) => {
+            const g = gateVerdicts([{ op: 'add', _oid: 'a1_1', kind: 'rule', text: '甲', sources: ['N1'] }], [{ i: 0, action: 'drop', reason: '離題', note }], { state: s, issues: [] })
+            assert.equal(g.verdicts[0].action, 'keep')
+            return g.verdicts[0].note
+        }, 240)
+        const doubtNote = (limits) => (note) => {
+            const op = { op: 'dispute_add', question: '甲乙之問', sides: [{ position: '甲', sources: ['N1'] }, { position: '乙', sources: ['N2'] }], _doubt: { reason: '非對立', note } }
+            const r = applyDelta(s, { ops: [op] }, { batch: BATCH, mode: 'delta', at: AT, ...(limits ? { limits } : {}) })
+            assert.deepEqual(r.rejected, [])
+            return r.state.disputes[0].doubt.note
+        }
+        await assertCutAtChar('存疑之註(上限 50)', doubtNote({ note: 50 }), 100)
+        await assertCutAtChar('存疑之註(預設)', doubtNote(), DEFAULT_LIMITS.note * 2)
+        await assertCutAtChar('隔離之理由', (why) => holdItems(s, [{ id: s.claims[0].id, std: 'ES9', why }], { at: AT }).state.held[s.claims[0].id].why, 300)
+        await assertCutAtChar('檢定結果所引之隔離理由', (why) => {
+            const held = holdItems(s, [{ id: s.claims[0].id, std: 'ES9', why }], { at: AT }).state
+            return /隔離待判:([\s\S]*)\)$/.exec(checkCore(held, {}).find((x) => x.std === 'ES9' && x.field === s.claims[0].id).detail)[1]
+        }, 80)
+    })
+
+    it('入提示詞與日誌之截斷不切斷代理對(EXT-42):審計意見之說明 400 與修正 300;各棒失敗之降級原因 80', async () => {
+        await assertCutAtChar('意見之說明', (v) => normalizeIssues([{ detail: v }])[0].detail, 400)
+        await assertCutAtChar('意見之修正', (v) => normalizeIssues([{ fix: v }])[0].fix, 300)
+        const op = { op: 'add', ref: 'x', kind: 'rule', text: '盈餘消息反應不足使動量報酬持續 3 到 12 個月', basis: '實證', sources: ['N1'], ...ANN }
+        const s = baseState()
+        /** 該棒失敗而錯誤為 v 時,降級原因所引之錯誤 */
+        const causeOf = (use, label, more = {}) => async (v) => {
+            const ai = fakeAi({ d1: { ops: [op], skipped: [] }, d2: { ops: [{ ...op }], skipped: [] }, d3: 'fail', int: { ops: [{ ...op, via: ['a1_1', 'a2_1'] }], skipped: [] }, aud: { issues: [] }, acc: keepAll, ...more })
+            const wkf = ai.getWkf()
+            const callAi = async (prompt, opt) => (opt.spec.use === use ? { ok: false, error: v, providerId: use } : wkf.callAi(prompt, opt))
+            const r = await run(s, { ...ai, getWkf: () => ({ ...wkf, callAi }) })
+            const hit = r.degrade.map((x) => new RegExp(`^${label}失敗（([\\s\\S]*?)）：`).exec(x)?.[1]).filter((x) => x !== undefined)
+            assert.equal(hit.length, 1, JSON.stringify(r.degrade))
+            return hit[0]
+        }
+        await assertCutAtChar('整合', causeOf('int', '整合'), 80)
+        await assertCutAtChar('審計', causeOf('aud', '審計'), 80)
+        await assertCutAtChar('修訂', causeOf('rev', '修訂', { aud: { issues: [{ ref: 'i_1', severity: SEV_HIGH, type: ISSUE_TYPES.offTopic, detail: '與本概念無關', fix: '剔除' }] } }), 80)
+        await assertCutAtChar('終審', causeOf('acc', '終審'), 80)
     })
 
     it('嚴格解析:前言之 [3] 不會被當成結果', () => {
         assert.equal(replyObjectOf('依意見 [3] 修改：{"edits":[{"ref":"a1_1"}]}', ['edits']).edits[0].ref, 'a1_1')
         assert.equal(replyObjectOf('[3]', ['edits']), null)
-        assert.equal(replyObjectOf("{'ops': [],}", ['ops']).ops.length, 0, 'JSON5 容錯')
+        assert.equal(replyObjectOf('{\'ops\': [],}', ['ops']).ops.length, 0, 'JSON5 容錯')
     })
 
     it('取最後一個合格者:自我更正取後者;末個不過 accept 即往前取;含鍵之物件其內之物件不另列;不含鍵之外包物件往其內找;各棒解析器帶入自己的 check', () => {
@@ -623,10 +704,13 @@ describe('unit-extract-workflow', function() {
         assert.ok(rc.degrade.some((d) => d.includes('程式聯集')))
         // ④shouldStop 於整合後轉真 → stopped(不開審計)
         let stop = false
-        const d = fakeAi({ ...drafts, int: () => {
-            stop = true
-            return { ops: [], skipped: [] }
-        } })
+        const d = fakeAi({
+            ...drafts,
+            int: () => {
+                stop = true
+                return { ops: [], skipped: [] }
+            }
+        })
         const rd = await run(baseState(), d, { shouldStop: () => stop })
         assert.deepEqual([rd.ok, rd.stopped], [false, true])
         assert.ok(!d.seen.includes('aud'), '截止後不開審計')
@@ -749,15 +833,21 @@ describe('unit-extract-workflow', function() {
         let cells = 0
         let allowed = 0
         for (const [cls, op] of Object.entries(ops)) {
-            for (const type of types) for (const severity of sevs) for (const ref of refs) for (const reason of reasons) {
-                const issues = normalizeIssues([{ ref, severity, type, detail: 'x', fix: 'y' }])
-                const got = removalAllowed(op, s, issues, reason)
-                // 刻意更新(Gitea #109 §1):不許之回傳新增 kind 欄(型別碼);判準(ok／why)逐格同舊式,許可者無 kind
-                const { kind, ...judged } = got
-                assert.deepEqual(judged, legacy(op, s, issues, reason), `${cls} type=${type} severity=${severity} ref=${ref} reason=${reason}`)
-                assert.equal(got.ok ? kind === undefined : typeof kind === 'string' && kind.length > 0, true, `${cls} type=${type} severity=${severity} ref=${ref} reason=${reason} kind`)
-                cells++
-                if (got.ok) allowed++
+            for (const type of types) {
+                for (const severity of sevs) {
+                    for (const ref of refs) {
+                        for (const reason of reasons) {
+                            const issues = normalizeIssues([{ ref, severity, type, detail: 'x', fix: 'y' }])
+                            const got = removalAllowed(op, s, issues, reason)
+                            // 刻意更新(Gitea #109 §1):不許之回傳新增 kind 欄(型別碼);判準(ok／why)逐格同舊式,許可者無 kind
+                            const { kind, ...judged } = got
+                            assert.deepEqual(judged, legacy(op, s, issues, reason), `${cls} type=${type} severity=${severity} ref=${ref} reason=${reason}`)
+                            assert.equal(got.ok ? kind === undefined : typeof kind === 'string' && kind.length > 0, true, `${cls} type=${type} severity=${severity} ref=${ref} reason=${reason} kind`)
+                            cells++
+                            if (got.ok) allowed++
+                        }
+                    }
+                }
             }
             const { kind: noneKind, ...none } = removalAllowed(op, s, [], '')
             assert.deepEqual(none, legacy(op, s, [], ''), `${cls} 無意見`)
@@ -923,8 +1013,175 @@ describe('unit-extract-workflow', function() {
             // 三條主張各引不同筆記、各自一頁(出處 40000 字、每頁上限 60000):第一頁兩席後截止 → 第一條照處置、其餘留待
             const three = seedCore({ coreId: 'm', concept: '動量', ops: [1, 2, 3].map((k) => ({ op: 'add', kind: 'rule', text: `主張${k}`, basis: '實證', sources: [`N${k}`], ...ANN })), batch: [{ code: 'N1', id: 'n1' }, { code: 'N2', id: 'n2' }, { code: 'N3', id: 'n3' }], at: AT })
             let n = 0
-            const st = await runSupportStockPass({ state: three, concept: '動量', ids: three.claims.map((c) => c.id), domain, seats: { first: CHECK.seats.first, second: CHECK.seats.second }, ai: fakeAi({ ck1: checker({}), ck2: checker({}) }), notesById: NOTES, contentOf: () => 'x'.repeat(40_000), at: AT, shouldStop: () => n >= 2, onCall: () => { n++ } })
+            const st = await runSupportStockPass({
+                state: three,
+                concept: '動量',
+                ids: three.claims.map((c) => c.id),
+                domain,
+                seats: { first: CHECK.seats.first, second: CHECK.seats.second },
+                ai: fakeAi({ ck1: checker({}), ck2: checker({}) }),
+                notesById: NOTES,
+                contentOf: () => 'x'.repeat(40_000),
+                at: AT,
+                shouldStop: () => n >= 2,
+                onCall: () => {
+                    n++
+                }
+            })
             assert.deepEqual([st.ok, st.stopped, st.checks.map((c) => c.id), st.undecided, st.stats.stockChecked, st.stats.stockSupported], [true, true, ['C1'], ['C2', 'C3'], 1, 1])
+        })
+
+        it('覆核之日誌與診斷軌跡之截斷不切斷代理對(EXT-42):新進覆核之受檢文字(軌跡 160、不採之日誌 60)與修訂後之文字(軌跡 160);存量覆核之各席票 160、修訂後之文字 60', async () => {
+            const asserted = (prompt) => [...prompt.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => ({ index: Number(m[1]), text: m[2] }))
+            const YES = { verdict: 'supported', reason: '出處直接陳述此斷言之內容' }
+            const BAD = { verdict: 'insufficient', reason: '出處未涉及此斷言之全部內容' }
+            const OVER = { verdict: 'overclaim', reason: '出處只涉及部分投資人之情形' }
+            const UNSURE = { verdict: 'unsure' }
+            const quoted = (lines, re) => {
+                const hit = lines.map((l) => re.exec(l)?.[1]).filter((x) => x !== undefined)
+                assert.equal(hit.length, 1, lines.join('\n'))
+                return hit[0]
+            }
+            // 新進覆核:受檢之新增主張為 text;修訂席(給了 fix 者)回 fix
+            const gate = async (text, voteOf, fix) => {
+                const lines = []
+                const r = await runSupportGate({
+                    ops: [{ op: 'add', ref: 'x', kind: 'rule', text, basis: '實證', sources: ['N1'], ...ANN }],
+                    state: baseState(),
+                    batch: BATCH,
+                    concept: '動量',
+                    domain,
+                    seats: { check: CHECK.seats, ...(fix === undefined ? {} : { revise: { use: 'rev' } }) },
+                    contentOf: () => '內容',
+                    gate: (ops) => ({ ops, rejected: [] }),
+                    call: panelCall((stage, prompt, seat) => (seat.use === 'rev' ? { fixes: [{ index: 1, text: fix }] } : { checks: asserted(prompt).map((x) => ({ index: x.index, ...voteOf(seat.use, x.text) })) })),
+                    log: (l) => lines.push(l)
+                })
+                return { r, lines }
+            }
+            const bad = (v) => gate(v, () => BAD)
+            const unsure = (v) => gate(v, (use) => ({ ck1: YES, ck2: BAD, ck3: UNSURE }[use]))
+            await assertCutAtChar('軌跡之受檢文字', async (v) => (await bad(v)).r.trace.supportOut[0].items[0].text, 160)
+            await assertCutAtChar('不受支持之日誌', async (v) => {
+                const x = await bad(v)
+                assert.equal(x.r.rejected.length, 1)
+                return quoted(x.lines, /——不採（([\s\S]*)）$/)
+            }, 60)
+            await assertCutAtChar('判不了之日誌', async (v) => {
+                const x = await unsure(v)
+                assert.equal(x.r.undetermined.length, 1)
+                return quoted(x.lines, /——不採（([\s\S]*)）$/)
+            }, 60)
+            await assertCutAtChar('軌跡之修訂後文字', async (v) => {
+                const x = await gate(ADD, (use, text) => (text.startsWith(ADD) ? OVER : YES), v)
+                assert.equal(x.r.stats.supportRevised, 1)
+                return x.r.trace.supportRevise[0].text[0]
+            }, 160)
+            await assertCutAtChar('修訂後之日誌', async (v) => quoted((await gate(ADD, (use, text) => (text.startsWith(ADD) ? OVER : YES), v)).lines, /照套修訂後之文字（([\s\S]*)）$/), 80)
+            // 存量覆核
+            const s = seed([{ op: 'add', kind: 'rule', text: '投資人對資訊反應不足，使價格緩慢反映消息', basis: '實證', sources: ['N0'], ...ANN }])
+            const stock = async (h, more = {}) => {
+                const lines = []
+                const r = await runSupportStockPass({ state: s, concept: '動量', ids: [s.claims[0].id], domain, seats: CHECK.seats, ai: fakeAi(h), notesById: NOTES, contentOf: () => '內容', at: AT, log: (l) => lines.push(l), ...more })
+                assert.equal(r.ok, true, r.error)
+                return lines
+            }
+            const say = (voteOf) => (prompt) => ({ checks: asserted(prompt).map((x) => ({ index: x.index, ...voteOf(x.text) })) })
+            await assertCutAtChar('存量判不了之各席票', async (v) => quoted(await stock({ ck1: say(() => YES), ck2: say(() => BAD), ck3: say(() => UNSURE), ck1Provider: v }), /待判（使用者）：([\s\S]*)$/), 160)
+            await assertCutAtChar('存量修訂後之文字', async (v) => {
+                const seat = say((text) => (text.startsWith('投資人') ? OVER : YES))
+                return quoted(await stock({ ck1: seat, ck2: seat, rev: { fixes: [{ index: 1, text: v }] } }, { reviseSeat: { use: 'rev' } }), /兩席判受支持（([\s\S]*)）$/)
+            }, 60)
+        })
+
+        it('覆核之診斷軌跡與日誌:不採、未能判定、中止而未判、修訂後受支持與否各記其結果,並寫明是哪一筆操作或主張', async () => {
+            const FIX = '盈餘消息反應不足使動量報酬持續數月'
+            const asserted = (prompt) => [...prompt.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => ({ index: Number(m[1]), text: m[2] }))
+            const YES = { verdict: 'supported', reason: '出處直接陳述此斷言之內容' }
+            const BAD = { verdict: 'insufficient', reason: '出處未涉及此斷言之全部內容' }
+            const OVER = { verdict: 'overclaim', reason: '出處只涉及部分投資人之情形' }
+            const mixed = (use) => ({ ck1: YES, ck2: BAD, ck3: { verdict: 'unsure' } }[use])
+            const byVotes = (voteOf) => panelCall((stage, prompt, seat) => (seat.use === 'rev' ? { fixes: [{ index: 1, text: FIX }] } : { checks: asserted(prompt).map((x) => ({ index: x.index, ...voteOf(seat.use, x.text) })) }))
+            const gate = async (call) => {
+                const lines = []
+                const r = await runSupportGate({
+                    ops: [{ op: 'add', ref: 'x', kind: 'rule', text: ADD, basis: '實證', sources: ['N1'], ...ANN }],
+                    state: baseState(),
+                    batch: BATCH,
+                    concept: '動量',
+                    domain,
+                    seats: { check: CHECK.seats, revise: { use: 'rev' } },
+                    contentOf: () => '內容',
+                    gate: (ops) => ({ ops, rejected: [] }),
+                    call,
+                    log: (l) => lines.push(l)
+                })
+                return { lines, revise: r.trace.supportRevise, out: r.trace.supportOut[0], item: r.trace.supportOut[0]?.items[0] }
+            }
+            const no = await gate(byVotes(() => BAD))
+            assert.deepEqual([no.item.status, no.item.verdict, no.item.why], ['decided', 'insufficient', ''])
+            const split = await gate(byVotes(mixed))
+            assert.deepEqual([split.item.status, split.item.verdict], ['undetermined', ''])
+            assert.ok(split.out.why.includes(panelWhyLabelOf(split.item.why)), `${split.out.why}｜${split.item.why}`)
+            assert.ok(split.lines.some((l) => l.startsWith('提煉出處覆核[動量]：add〔x〕 ES9：未能判定（')), split.lines.join('\n'))
+            const cut = await gate(async () => ({ ok: false, error: 'stopped', stopped: true }))
+            assert.deepEqual([cut.item.status, cut.item.verdict, cut.item.why], ['', '', ''])
+            for (const [vote, out] of [[YES, 'supported'], [OVER, 'not-supported']]) {
+                const { revise } = await gate(byVotes((use, text) => (text === ADD ? OVER : vote)))
+                assert.deepEqual(revise, [{ op: 'add', id: 'x', out, text: [FIX] }])
+            }
+            // 存量覆核:判不了者之日誌寫明主張編號
+            const s = seed([{ op: 'add', kind: 'rule', text: '投資人對資訊反應不足，使價格緩慢反映消息', basis: '實證', sources: ['N0'], ...ANN }])
+            const lines = []
+            const say = (use) => (prompt) => ({ checks: asserted(prompt).map((x) => ({ index: x.index, ...mixed(use) })) })
+            await runSupportStockPass({ state: s, concept: '動量', ids: [s.claims[0].id], domain, seats: CHECK.seats, ai: fakeAi({ ck1: say('ck1'), ck2: say('ck2'), ck3: say('ck3') }), notesById: NOTES, contentOf: () => '內容', at: AT, log: (l) => lines.push(l) })
+            assert.ok(lines.some((l) => l.startsWith(`出處支持存量覆核[動量]：〔${s.claims[0].id}〕判不了（`)), lines.join('\n'))
+        })
+
+        it('存量覆核之截斷不切斷代理對(EXT-42):檢核紀錄之理由 200 字、修訂操作之理由 80 字、撤回說明 160 字', async () => {
+            const s = seed([{ op: 'add', kind: 'rule', text: '投資人對資訊反應不足，使價格緩慢反映消息', basis: '實證', sources: ['N0'], ...ANN }])
+            const [{ id }] = s.claims
+            const vote = (verdict, reason) => (prompt) => ({ checks: [...prompt.matchAll(/^--- 第(\d+)項/gm)].map((m) => ({ index: Number(m[1]), verdict, reason })) })
+            const OK = '出處直接陳述此斷言之內容'
+            const go = async (h, opt = {}) => {
+                const r = await runSupportStockPass({ state: s, concept: '動量', ids: [id], domain, seats: CHECK.seats, ai: fakeAi(h), notesById: NOTES, contentOf: (n) => `${n} 之內容`, at: AT, ...opt })
+                assert.equal(r.ok, true, r.error)
+                return { reason: r.checks[0].reason, status: r.checks[0].status, item: findItem(r.state, id).item }
+            }
+            const both = (f) => ({ ck1: f, ck2: f })
+            await assertCutAtChar('受支持之理由', async (v) => {
+                const r = await go(both(vote('supported', v)))
+                assert.equal(r.status, 'pass')
+                return r.reason
+            }, 200)
+            await assertCutAtChar('判不了之各席票', async (v) => {
+                const r = await go({ ck1: vote('supported', OK), ck2: vote('insufficient', '出處未涉及此斷言之全部內容'), ck3: vote('unsure', ''), ck1Provider: v })
+                assert.equal(r.status, 'undetermined')
+                return r.reason
+            }, 200)
+            await assertCutAtChar('不受支持之理由', async (v) => {
+                const r = await go(both(vote('insufficient', v)))
+                assert.equal(r.status, 'violation')
+                return r.reason
+            }, 200)
+            await assertCutAtChar('撤回說明所引之理由', async (v) => /^兩席覆核：([\s\S]*)$/.exec((await go(both(vote('insufficient', v)))).item.statusNote)[1], 160)
+            // 修訂:首輪兩席皆判語氣超出證據(理由 first),重判受支持(理由 second)
+            const revised = (first, second, more = {}) => {
+                const seen = { ck1: 0, ck2: 0 }
+                const seat = (k) => (prompt) => (seen[k]++ === 0 ? vote('overclaim', first) : vote('supported', second))(prompt)
+                return go({ ck1: seat('ck1'), ck2: seat('ck2'), rev: { fixes: [{ index: 1, text: '部分投資人對資訊反應不足', ...more }] } }, { reviseSeat: { use: 'rev' } })
+            }
+            // 修訂席給了條件與期間者一併改;未給者原樣不動
+            const plain = await revised('出處只涉及部分投資人之情形', OK)
+            assert.deepEqual([plain.status, plain.item.conditions, plain.item.period], ['pass', s.claims[0].conditions, s.claims[0].period])
+            const narrowed = await revised('出處只涉及部分投資人之情形', OK, { conditions: ['限小型股'], period: '空頭時期' })
+            assert.deepEqual([narrowed.status, narrowed.item.text, narrowed.item.conditions, narrowed.item.period], ['pass', '部分投資人對資訊反應不足', ['限小型股'], '空頭時期'])
+            await assertCutAtChar('修訂後受支持之理由', async (v) => (await revised('出處只涉及部分投資人之情形', v)).reason, 200)
+            await assertCutAtChar('修訂操作之理由所引之覆核理由', async (v) => {
+                const r = await revised(v, OK)
+                assert.equal(r.item.text, '部分投資人對資訊反應不足')
+                return /ES9 存量覆核：([\s\S]*)）$/.exec(r.item.history.at(-1).note)[1]
+            }, 80)
         })
 
         it('兩席不一致 → 第三席裁定(只送該項);判不了(第三席不確定)→ 不採並回報其本批筆記(supportHolds)', async () => {
@@ -967,7 +1224,12 @@ describe('unit-extract-workflow', function() {
             // 閉包:新增主張留待 → 引用其 @ref 之爭議亦留待(否則以「所引新項不存在」被拒而遺失)
             const dep = fakeAi({
                 d1: { ops: [{ op: 'add', ref: 'x', kind: 'rule', text: ADD, basis: '實證', sources: ['N1'], ...ANN }, { op: 'dispute_add', question: '動量是否可持續', sides: [{ position: '可持續', claims: ['@x'] }, { position: '不可持續', sources: ['N2'] }] }], skipped: [] },
-                d2: 'fail', d3: 'fail', aud: { issues: [] }, acc: keepAll, ck1: 'fail', ck2: 'fail',
+                d2: 'fail',
+                d3: 'fail',
+                aud: { issues: [] },
+                acc: keepAll,
+                ck1: 'fail',
+                ck2: 'fail',
             })
             const r2 = await run(s, dep, { supportCheck: CHECK })
             assert.equal(r2.ok, true, r2.error)

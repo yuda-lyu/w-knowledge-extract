@@ -183,7 +183,7 @@ export function createSteps(o) {
         // ④待審專步:本輪未處理而有待審之核心——無新筆記者選題選不到,不另排則不可逆操作久懸。
         //   提煉批次完成後以剩餘時間進行、併發同 extract.perRun(不擠占提煉名額)、久未嘗試者先;只排主核心(分身待合併,不另開工)
         const pendingCores = env.cores
-            .filter((c) => c.status !== CORE_STATUS.merged && Number(c.pendingReview) > 0 && !servedIds.has(c.id))
+            .filter((c) => c.status !== CORE_STATUS.merged && Number(c.pendingReview) > 0 && !servedIds.has(c.id) && !env.regenHeld?.hasId(c.id))
             .filter((c) => isPrimaryCore(c, env.cores))
             .map((c) => ({ c, at: ledger.data[coreLedgerKeyOf(c)]?.pendingTriedAt || '' }))
             .sort((a, b) => cmp(a.at, b.at) || cmp(a.c.id, b.c.id))

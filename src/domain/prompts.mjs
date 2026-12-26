@@ -13,6 +13,7 @@
 // 【意見類型由常數產生】提示詞所列之意見類型(捏造、離題、重複、檢定標準)取 workflow/reviewGuards 之 ISSUE_TYPES——補丁守門以同一組字判讀,
 //   不各寫一份字面。
 
+import { cutAtChar, oneline } from '../core/capturePackage.mjs'
 import { ISSUE_TYPES } from '../workflow/reviewGuards.mjs'
 
 /** 審計意見之類型(workflow/reviewGuards 之 ISSUE_TYPES;補丁守門與提示詞同一來源) */
@@ -23,6 +24,9 @@ const ops1 = (op) => {
     for (const [k, v] of Object.entries(op || {})) if (!k.startsWith('_') || k === '_oid') o[k] = v
     return JSON.stringify(o)
 }
+
+/** 一則審計意見之一列(修訂與終審附錄同一份):對象｜嚴重度｜類型｜說明,各欄壓成單行 */
+const issueOf = (x) => [x.ref, x.severity, x.type, x.detail].map((v) => oneline(v, null)).join('｜')
 
 /**
  * 整合提示詞:三份候選差量 → 一份差量(每條附 via)
@@ -40,12 +44,12 @@ export function buildIntegratePrompt(ctx) {
         lines.push(`【候選 ${c.seat}】`)
         for (const op of c.ops) {
             const v = ctx.votes?.get?.(op._oid)
-            const tags = [`${v?.votes || 1} 家支持`, op._trial ? `試套會被拒：${op._trial}` : '', op._suspectDup ? `疑與既有 ${op._suspectDup} 重複` : ''].filter(Boolean).join('｜')
+            const tags = [`${v?.votes || 1} 家支持`, op._trial ? `試套會被拒：${oneline(op._trial, null)}` : '', op._suspectDup ? `疑與既有 ${op._suspectDup} 重複` : ''].filter(Boolean).join('｜')
             lines.push(`${op._oid}（${tags}）${ops1(op)}`)
         }
-        if ((c.skipped || []).length) lines.push(`略過：${c.skipped.map((x) => `${x.note}（${x.reason}）`).join('、')}`)
+        if ((c.skipped || []).length) lines.push(`略過：${c.skipped.map((x) => `${oneline(x.note, null)}（${oneline(x.reason, null)}）`).join('、')}`)
     }
-    return `你是${ctx.kb}的整合員。以下是三位提煉器各自獨立對「${ctx.concept}」提出之差量候選（每條操作有 id，如 a1_3），以及程式之試套與計票結果。請把它們整合成一份差量：
+    return `你是${ctx.kb}的整合員。以下是三位提煉器各自獨立對「${oneline(ctx.concept, null)}」提出之差量候選（每條操作有 id，如 a1_3），以及程式之試套與計票結果。請把它們整合成一份差量：
 
 - 合併同義之操作（出處取聯集），只保留一條；相同既有條目上至多一個改狀態操作（revise／supersede／retract／contest／merge／split 擇一，取證據最充分者）。
 - 只出現在一份候選、但有本批出處支持且不違反規則之知識，照收——不要因為只有一家提出就丟掉。
@@ -84,7 +88,7 @@ ${lines.join('\n')}`
 export function buildAuditPrompt(ctx) {
     const opsText = (ctx.ops || []).map((op) => `${op._oid}（${op._votes || 1} 家支持${op._suspectDup ? `｜疑與 ${op._suspectDup} 重複` : ''}）${ops1(op)}`).join('\n')
     const miss = (ctx.missing || []).map((op) => `${op._oid} ${ops1(op)}`).join('\n')
-    return `你是${ctx.kb}的審計員。以下是對「${ctx.concept}」整合後之差量操作（每條有 id），以及本批筆記、被觸及之既有條目與程式旗標。請只找問題、不要改寫或重寫，逐條列出：
+    return `你是${ctx.kb}的審計員。以下是對「${oneline(ctx.concept, null)}」整合後之差量操作（每條有 id），以及本批筆記、被觸及之既有條目與程式旗標。請只找問題、不要改寫或重寫，逐條列出：
 
 - 類型擇一：${T.fabricated}（材料沒有之數字或結論）、出處錯誤、依據與語氣不符（弱證據寫成定論、缺保留語氣）、${T.offTopic}、${T.duplicate}、假爭議（兩方回答不同問題或可同時成立）、爭議遺漏（結論相反卻未立爭議，含關聯脈絡標「衝突」者）、遺漏（筆記中值得收入卻沒收之知識，寫明筆記代號）、操作用錯（應 confirm 卻 add、應 supersede 卻 revise 等）、空話、其他。
 - 嚴重度擇一：高（不改會留下錯誤知識或遺失知識）、中、低。「${T.offTopic}」只有整條與本概念無直接關係時才標高；範圍有爭議者標中。
@@ -104,16 +108,18 @@ ${opsText || '（無）'}
 ${miss || '（無）'}
 
 【程式旗標】
-${(ctx.flags || []).join('\n') || '（無）'}
+${(ctx.flags || []).map((f) => oneline(f, null)).join('\n') || '（無）'}
 
 【被觸及之既有條目】
 ${ctx.touched || '（無）'}
 
 【本批筆記】
-${(ctx.batch || []).map((b) => b.digest).join('\n\n') || '（無）'}${ctx.relations ? `
+${(ctx.batch || []).map((b) => b.digest).join('\n\n') || '（無）'}${ctx.relations
+    ? `
 
 【關聯脈絡】
-${ctx.relations}` : ''}`
+${ctx.relations}`
+    : ''}`
 }
 
 /**
@@ -128,9 +134,9 @@ ${ctx.relations}` : ''}`
  */
 export function buildRevisePrompt(ctx) {
     const opsText = (ctx.ops || []).map((op) => `${op._oid} ${ops1(op)}`).join('\n')
-    const iss = (ctx.issues || []).map((x) => `[${x.k}] ${x.ref}｜${x.severity}｜${x.type}｜${x.detail}${x.fix ? `｜改法：${x.fix}` : ''}`).join('\n')
+    const iss = (ctx.issues || []).map((x) => `[${x.k}] ${issueOf(x)}${x.fix ? `｜改法：${oneline(x.fix, null)}` : ''}`).join('\n')
     const fixable = Object.entries(ctx.fixable || {}).map(([k, v]) => `${k}＝${v.filter((f) => f !== 'sources').join('、')}`).join('；')
-    return `你是${ctx.kb}的修訂員。以下是「${ctx.concept}」之差量操作（每條有 id）與審計意見（每條有編號 [k]）。請逐條對照筆記核實意見：屬實者修正，不屬實者維持原狀、不要照改。只輸出「補丁」，程式會套回；未點名之操作逐字保留：
+    return `你是${ctx.kb}的修訂員。以下是「${oneline(ctx.concept, null)}」之差量操作（每條有 id）與審計意見（每條有編號 [k]）。請逐條對照筆記核實意見：屬實者修正，不屬實者維持原狀、不要照改。只輸出「補丁」，程式會套回；未點名之操作逐字保留：
 
 - edits：改正某操作之欄位 {"ref":"a1_3","fields":{…},"issue":k}——只可改該操作之可改欄位（${fixable}），不可改 op 與目標編號；改寫須保有原文主要內容（能修就不刪）。revise 操作要改其新內容時，fields 直接寫內容欄位（如 {"text":"…","conditions":["…"]}）。confirm 只能改出處、不能補文字——要為既有條目補內容，請用 adds 新增一條 revise 操作。
 - removes：移除某操作 {"ref":"a1_3","issue":k,"reason":"…"}——新增類（add、confirm、param_add、dispute_add、contest 等）只能以「${T.duplicate}」或引用嚴重度「高」之「${T.offTopic}／${T.fabricated}」意見移除；「假爭議」不是移除理由（爭議只能以引用嚴重度「高」之「${T.offTopic}」意見移除；兩方非對立、對立只出自同一研究者由終審標為存疑，不移除）；中、低嚴重度請改用 edits 修正措辭。
@@ -168,10 +174,10 @@ ${(ctx.batch || []).map((b) => b.digest).join('\n\n') || '（無）'}`
  * // => string true
  */
 export function buildAcceptAppendix(ctx) {
-    const iss = (ctx.issues || []).map((x) => `${x.ref}｜${x.severity}｜${x.type}｜${x.detail}`).join('\n')
-    const log = (ctx.patchLog || []).filter((x) => x.ok).map((x) => `${x.act} ${x.ref || ''}：${x.why}`).join('\n')
+    const iss = (ctx.issues || []).map(issueOf).join('\n')
+    const log = (ctx.patchLog || []).filter((x) => x.ok).map((x) => `${x.act} ${oneline(x.ref, null)}：${oneline(x.why, null)}`).join('\n')
     const text = `\n\n【附錄：審計意見與修訂紀錄】（僅供參考——意見須自行對照筆記核實，不屬實者一律 keep；新增類操作只能以「${T.duplicate}」或嚴重度「高」之「${T.offTopic}／${T.fabricated}」剔除）\n${iss || '（無審計意見）'}\n${log ? `修訂：\n${log}` : ''}`
-    return text.length > 2000 ? `${text.slice(0, 1990)}…` : text
+    return text.length > 2000 ? `${cutAtChar(text, 1990)}…` : text
 }
 
 export default { buildIntegratePrompt, buildAuditPrompt, buildRevisePrompt, buildAcceptAppendix }

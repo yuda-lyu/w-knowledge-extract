@@ -14,7 +14,8 @@
 import { TERMINAL_STATUSES, findItem } from '../stores/coreState.mjs'
 import { applyCtxOf } from '../standards/opStandards.mjs'
 import { applyWithInvariants } from './applyWithInvariants.mjs'
-import { STATUS, textValueOf as str } from '../core/capturePackage.mjs'
+import { STATUS, cutAtChar, textValueOf as str } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { producedMetaOf } from '../core/producedChain.mjs'
 import { claimAssertion } from '../standards/supportCheck.mjs'
 import { noteTitleFnOf } from '../stores/noteFacts.mjs'
@@ -52,7 +53,7 @@ import { extractStatInit } from '../logContract.mjs'
  */
 export async function runOrphanPass(o) {
     const { state, concept, domain, seats, ai } = o
-    const log = typeof o.log === 'function' ? o.log : () => {}
+    const log = lineLogOf(o.log)
     const at = str(o.at)
     const stats = extractStatInit(['orphanChecked', 'orphanResourced', 'orphanRetracted', 'orphanHeld', 'orphanRetry', 'orphanCalls', 'orphanPages', 'orphanUnreadable'])
     const has = (nid) => !(o.notesById instanceof Map) || o.notesById.has(nid)
@@ -91,8 +92,8 @@ export async function runOrphanPass(o) {
         if (r?.status === 'supported' && r.notes.length) {
             ops.push({ op: 'confirm', id: it.key, sources: r.notes })
             batch.push(...r.notes)
-            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.PASS, seats: r.seats, reason: `他篇支持：${r.notes.join('、')}`.slice(0, 200) })
-            log(`失撐主張找支持[${concept}]：〔${it.key}〕兩席判 ${r.notes.length} 篇已消化筆記支持——補出處（${r.notes.map((n) => o.notesById?.get?.(n)?.title || n).join('、').slice(0, 120)}）`)
+            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.PASS, seats: r.seats, reason: cutAtChar(`他篇支持：${r.notes.join('、')}`, 200) })
+            log(`失撐主張找支持[${concept}]：〔${it.key}〕兩席判 ${r.notes.length} 篇已消化筆記支持——補出處（${cutAtChar(r.notes.map((n) => o.notesById?.get?.(n)?.title || n).join('、'), 120)}）`)
         }
         else if (r?.status === 'none' && unreadable.length) {
             // 可送之候選皆無支持,但有讀不到之候選:不撤回(讀不到之篇可能支持),待判、不計次;md 修復後其雜湊即變而重檢
@@ -102,12 +103,12 @@ export async function runOrphanPass(o) {
         }
         else if (r?.status === 'none') {
             ops.push({ op: 'retract', id: it.key, reason: '出處已撤他篇無支持', note: `出處筆記已刪除，兩席判本核心其餘 ${cands.length} 篇已消化筆記皆不支持（出處筆記還原即還原）` })
-            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.VIOLATION, seats: r.seats, reason: r.detail.slice(0, 200) })
+            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.VIOLATION, seats: r.seats, reason: cutAtChar(r.detail, 200) })
             log(`失撐主張找支持[${concept}]：〔${it.key}〕兩席判他篇皆無支持——撤回（出處筆記還原即還原）`)
         }
         else if (r?.status === 'held') {
             held.push({ id: it.key, why: r.why, detail: r.detail, hash: hash(it.claim) })
-            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.UNDETERMINED, seats: '', reason: `${panelWhyLabelOf(r.why)}：${r.detail}`.slice(0, 200) })
+            checks.push({ id: it.key, hash: hash(it.claim), status: STATUS.UNDETERMINED, seats: '', reason: cutAtChar(`${panelWhyLabelOf(r.why)}：${r.detail}`, 200) })
             log(`失撐主張找支持[${concept}]：〔${it.key}〕判不了（${panelWhyLabelOf(r.why)}）——待判（使用者）`)
         }
         else {

@@ -20,7 +20,7 @@ import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import WOrmLmdb from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import { createKnowledgeExtract, CFG_KEYS, DATA_KEYS, PROMPT_KEYS, COLLECTION_KEYS } from '../src/createKnowledgeExtract.mjs'
 import {
-    createExtractRuntime, resolveExtractData, resolveExtractDirs, EXTRACT_STORE_KEYS, EXTRACT_DATA_KEYS, EXTRACT_DIRS, EXTRACT_DOMAIN_KEYS, EXTRACT_PROMPT_SIGS,
+    createExtractRuntime, resolveExtractData, resolveExtractDirs, EXTRACT_STORE_KEYS, EXTRACT_DATA_KEYS, EXTRACT_DIRS, EXTRACT_DOMAIN_KEYS, EXTRACT_PROMPT_SIGS
 } from '../src/extractRuntime.mjs'
 import { EXTRACT_TAP_STAGE_KEYS } from '../src/extractObject.mjs'
 import { resolveExtractSettings, extractSeatsOf } from '../src/core/extractSettings.mjs'
@@ -28,15 +28,14 @@ import { pickExtractVocab } from '../src/core/vocab/extractVocab.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { renderRules } from '../src/stores/stateDigest.mjs'
 import { auditExtractStandards, extractScanOf } from '../src/standards/audit.mjs'
-import { standardsCountsOf } from '../src/core/capturePackage.mjs'
-import { stdReport, normalizeConcept, defineMw, resolveDirsCfg } from '../src/core/capturePackage.mjs'
+import { standardsCountsOf, stdReport, normalizeConcept, defineMw, resolveDirsCfg } from '../src/core/capturePackage.mjs'
 import { conceptFoldsOf, RUNTIME_CFG_KEYS, lexSource, msgOf, FIXED_CLOCK } from './tools/captureForTest.mjs'
 import { readMd } from '../src/core/summarizePackage.mjs'
 import { createRelateDomain } from '../src/core/relatePackage.mjs'
 import { recLog, scriptAi, draftAll, SEATS, ledgerOf, noAi } from './tools/extractKit.mjs'
 import { promptArgsOf, PROMPT_MEMBERS } from './tools/promptInputs.mjs'
 import {
-    PKG_ROOT, DEAD_PORT, silentLog, TEST_EXTRACT, logsOf, tmpRoot, removeRoots, resetConceptFold, landNote, buildTestExtractor, withStores, seedNotes, subReport, findFiles, readJsonFile,
+    PKG_ROOT, DEAD_PORT, silentLog, TEST_EXTRACT, logsOf, tmpRoot, removeRoots, resetConceptFold, landNote, buildTestExtractor, withStores, seedNotes, subReport, findFiles, readJsonFile
 } from './tools/extractTestKit.mjs'
 
 const MIN = 60_000
@@ -462,14 +461,20 @@ describe('unit-extract-assembly', function() {
 
         it('deps 契約:{ stores, clock, dirs, data, vocab, settings, ai, domains } 皆為可列舉之普通屬性;同一輪各子階段取得同一份;deps 之各件即 info() 之同一物件;stores 為開啟之集合', async () => {
             const sink = []
-            const probe = (name) => ({ name, run: async (ctx) => {
-                sink.push(ctx.deps)
-                return stdReport()
-            } })
+            const probe = (name) => ({
+                name,
+                run: async (ctx) => {
+                    sink.push(ctx.deps)
+                    return stdReport()
+                }
+            })
             let viaAfter = null
-            const flow = build({ stages: [probe('p1'), probe('p2')], afterRun: ({ deps }) => {
-                viaAfter = deps
-            } })
+            const flow = build({
+                stages: [probe('p1'), probe('p2')],
+                afterRun: ({ deps }) => {
+                    viaAfter = deps
+                }
+            })
             const rep = await flow.run()
             assert.equal(rep.ok, true)
             const d = sink[0]
@@ -533,6 +538,44 @@ describe('unit-extract-assembly', function() {
             assert.equal(d3.updated, 1)
             const [core] = await withStores(flow, (s) => s.cores.select())
             assert.equal(core.version, 2)
+        })
+
+        it('本質之字數上限落在代理對中間(真 LMDB 不收半個字元):核心照常入庫、本質少取一字而為合法字串,第二輪無異常;已帶半個字元之狀態檔(只有狀態檔與補做標記)亦由維護補好', async () => {
+            const wd = dirOf('cut')
+            const ESSENCE = `${'本'.repeat(219)}\u{1F600}${'質'.repeat(30)}`
+            const draft = (p) => {
+                const out = draftAll(p)
+                return { ...out, ops: out.ops.map((op) => (op.op === 'essence' ? { ...op, text: ESSENCE } : op)) }
+            }
+            const ai = scriptAi({ draft })
+            const { flow } = buildTestExtractor(wd, { aiAdapter: ai })
+            await seedNotes(flow, notesOf(wd, 2))
+            const coresNow = () => withStores(flow, (s) => s.cores.select())
+            const round = async () => {
+                const rep = await flow.run()
+                const { detail } = subReport(rep, '提煉', 'extract')
+                return [rep.ok, detail.updated, detail.repaired, detail.maintainFailed, ai.calls.length]
+            }
+            const first = await round()
+            const n1 = ai.calls.length
+            assert.deepEqual(first, [true, 1, 0, 0, n1])
+            const [core, ...rest] = await coresNow()
+            assert.deepEqual([rest.length, core?.essence, core?.essence.isWellFormed()], [0, '本'.repeat(219), true])
+            assert.deepEqual(await round(), [true, 0, 0, 0, n1], '第二輪:無異常、不呼叫 AI')
+
+            // 修前留下之壞狀態:本質末為半個字元,首次入庫即失敗 → 有狀態檔與補做標記而無 cores 記錄
+            const file = `${wd}/knowledge/core/${core.id}.state.json`
+            const st = readJsonFile(file)
+            st.essence.text = `${'本'.repeat(219)}\ud83d`
+            fs.writeFileSync(file, JSON.stringify(st), 'utf8')
+            const dirty = `${flow.info().dirs.state}/core/dirty`
+            fs.mkdirSync(dirty, { recursive: true })
+            fs.writeFileSync(`${dirty}/${core.id}`, 'x', 'utf8')
+            await withStores(flow, (s) => s.cores.del(core.id))
+            assert.deepEqual(await round(), [true, 0, 1, 0, n1], '維護補好:不呼叫 AI')
+            const [fixed, ...more] = await coresNow()
+            assert.deepEqual([more.length, fixed?.id, fixed?.essence, fs.readdirSync(dirty)], [0, core.id, `${'本'.repeat(219)}\u{FFFD}`, []])
+            assert.deepEqual(await round(), [true, 0, 0, 0, n1], '其後各輪無異常')
         })
 
         it('run.json:管線名「知識提煉」、唯一之段「提煉」、子階段之 report;檔名為本輪時間戳', async () => {
@@ -613,10 +656,13 @@ describe('unit-extract-assembly', function() {
 
         it('席位檢核:注入之調度層有 validateSeats 者以 extractSeatsOf 檢核(建構期一次),其警告併入啟動期警告;內建調度層對無法解析之席位建構期拋錯;預設席位可解析', () => {
             const seen = []
-            const ai = { ...noAi, validateSeats: (seats) => {
-                seen.push(seats)
-                return { warnings: ['席位提示一'] }
-            } }
+            const ai = {
+                ...noAi,
+                validateSeats: (seats) => {
+                    seen.push(seats)
+                    return { warnings: ['席位提示一'] }
+                }
+            }
             const flow = build({ aiAdapter: ai, extract: { standards: { ai: PANEL } } })
             assert.deepEqual(seen, [extractSeatsOf(flow.info().settings)])
             assert.deepEqual(Object.keys(seen[0]), ['extract.ai.drafters[0]', 'extract.ai.drafters[1]', 'extract.ai.drafters[2]', 'extract.ai.integrate', 'extract.ai.audit', 'extract.ai.revise', 'extract.ai.accept', 'extract.standards.ai.first', 'extract.standards.ai.second'])
@@ -641,14 +687,16 @@ describe('unit-extract-assembly', function() {
 
         it('建構選項:條目固有之 prompt 長度預篩開啟(capability)——席位之全鏈條目皆有上限者於啟動期警告;席位規格依實際提示詞長度剔除放不下者', () => {
             const flow = createKnowledgeExtract({
-                workDir: dirOf('cap'), lock: false,
+                workDir: dirOf('cap'),
+                lock: false,
                 ai: { extraProviders: [{ id: 't:cap', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'm', maxPromptChars: 10 }] },
                 extract: { ai: seatsAll('t:cap') },
             })
             assert.ok(flow.info().startupWarnings.some((w) => w.startsWith('extract.ai.integrate 之全鏈條目皆有 prompt 長度上限（t:cap≤10）')), flow.info().startupWarnings.join('｜'))
             assert.equal(flow.info().ai.seatSpec({ use: 't:cap' }, 100), null, '整條鏈都放不下 → null(提煉之呼叫包裝記失敗、不送出)')
             const both = createKnowledgeExtract({
-                workDir: dirOf('cap'), lock: false,
+                workDir: dirOf('cap'),
+                lock: false,
                 ai: { extraProviders: [{ id: 't:cap', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'm', maxPromptChars: 10 }, { id: 't:big', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'm' }] },
                 extract: { ai: seatsAll('t:big') },
             })
@@ -657,15 +705,23 @@ describe('unit-extract-assembly', function() {
 
         it('斷網不計:注入之 netGuard 確認不通 → 提煉之 pass 記截止(不計失敗、失敗帳不增)、WARN 含「本機網路不通」;未給 netGuard → 照常記失敗', async () => {
             const wire = (netGuard, wd, lg) => createKnowledgeExtract({
-                workDir: wd, lock: false, logFactory: lg.factory, ...(netGuard ? { netGuard } : {}),
+                workDir: wd,
+                lock: false,
+                logFactory: lg.factory,
+                ...(netGuard ? { netGuard } : {}),
                 ai: { extraProviders: [{ id: 't:dead', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'm' }] },
                 extract: { ...TEST_EXTRACT, ai: seatsAll('t:dead') },
             })
             let asked = 0
-            const guard = { check: async () => ({ up: false, detail: [] }), confirmDown: async () => {
-                asked++
-                return true
-            }, isDown: () => true, describe: () => '' }
+            const guard = {
+                check: async () => ({ up: false, detail: [] }),
+                confirmDown: async () => {
+                    asked++
+                    return true
+                },
+                isDown: () => true,
+                describe: () => ''
+            }
             const lg = logsOf()
             const wd1 = dirOf('net-down')
             const down = wire(guard, wd1, lg)

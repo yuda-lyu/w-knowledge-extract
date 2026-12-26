@@ -6,7 +6,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { DISPUTE_OPS, OFFTOPIC_REASON, REF_FIELDS, TERMINAL_SET, findItem, withdrawnOf } from '../stores/coreState.mjs'
-import { textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
+import { cutAtChar, oneline, textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
 import { rejectKindOf, DROP_REASON_KINDS, DOUBT_REASON_KINDS } from '../core/rejectKinds.mjs'
 
 /** 終審剔除之理由(列舉);「性質標錯」指操作類別用錯(如應立爭議卻寫成取代或待解問題),標籤錯誤以 fix 改正 */
@@ -106,8 +106,8 @@ export function applyVerdicts(delta, verdicts, opt = {}) {
     const unverdicted = []
     const doubted = []
     // 終審之說明(自由文字):單行、限長——入日誌與存疑,不因終審之文字連累差量之操作
-    // 裁決說明:文字值之空白壓成一格、取前 240 字(落於狀態之存疑紀錄;不取抓取套件之 oneline——其截斷附「...」,會改變已落盤之字樣)
-    const noteOf = (v) => str(v?.note).replace(/\s+/g, ' ').slice(0, 240)
+    // 裁決說明:文字值之空白壓成一格、取前 240 字而不切斷代理對(落於狀態之存疑紀錄;不以 oneline 截斷——其截斷附「...」,會改變已落盤之字樣)
+    const noteOf = (v) => cutAtChar(oneline(str(v?.note), null), 240)
     const srcOf = (o) => uniq([...strs(o?.sources), ...(isarr(o?.sides) ? o.sides.flatMap((sd) => strs(sd?.sources)) : []), ...(isarr(o?.sides_add) ? o.sides_add.flatMap((sd) => strs(sd?.sources)) : [])])
     ops.forEach((op, i) => {
         const v = byI.get(i)

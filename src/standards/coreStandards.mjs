@@ -24,8 +24,8 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { STATUS, result, textValueOf as str, textListOf as strs } from '../core/capturePackage.mjs'
-import { withoutForeignSpans, scriptOf, scriptApplies, SCRIPT_NA_DETAIL } from '../core/capturePackage.mjs'
+import { STATUS, result, textValueOf as str, textListOf as strs, withoutForeignSpans, scriptOf, scriptApplies, SCRIPT_NA_DETAIL } from '../core/capturePackage.mjs'
+import { intakeLineOf } from '../core/textSafe.mjs'
 import { ungroundedNumbers, outputNumbers } from '../core/summarizePackage.mjs'
 import { ITEM_TEXT_FIELDS, SIDE_TEXT_FIELDS, lengthCapOf, TERMINAL_SET, checkInvariants, withdrawnOf, unsupportedOf, essenceNeedOf, citedNotesOf, EXHAUSTED_REASON, DEFAULT_LIMITS } from '../stores/coreState.mjs'
 import { es5RowsOf } from './conflictDisposition.mjs'
@@ -338,7 +338,7 @@ export function checkCore(state, ctx = {}) {
         const texts = itemTexts('claims', c)
         if (un.items.has(c.id)) {
             // 隔離(出處支持未能判定,ES9 存量;coreState ⑲)與出處全撤(ES8)分列——兩者皆不在有效集合,皆非合格
-            out.push(un.held.has(c.id) ? result('ES9', STATUS.UNDETERMINED, `出處支持未能判定(隔離待判:${str(s.held?.[c.id]?.why).slice(0, 80)})`, c.id) : result('ES8', STATUS.UNDETERMINED, '出處全撤(隔離待處置)', c.id))
+            out.push(un.held.has(c.id) ? result('ES9', STATUS.UNDETERMINED, `出處支持未能判定(隔離待判:${intakeLineOf(s.held?.[c.id]?.why, 80)})`, c.id) : result('ES8', STATUS.UNDETERMINED, '出處全撤(隔離待處置)', c.id))
             forms(c.id, texts)
             continue
         }
@@ -415,8 +415,10 @@ export function checkCore(state, ctx = {}) {
     //   給了邊端而未給待判登錄(rs4HeldOf)→ 無處置結構者未能判定(同 ES15:不知有無交 RS4,不報為違反;終審 §3 D5l)
     if (isfun(ctx.conflictEndsOf)) {
         for (const { eid, ends, how } of es5RowsOf(s, ctx)) {
-            out.push(how ? result('ES5', STATUS.PASS, '', eid)
-                : (!isfun(ctx.rs4HeldOf) ? result('ES5', STATUS.UNDETERMINED, '未給待判登錄', eid)
+            out.push(how
+                ? result('ES5', STATUS.PASS, '', eid)
+                : (!isfun(ctx.rs4HeldOf)
+                    ? result('ES5', STATUS.UNDETERMINED, '未給待判登錄', eid)
                     : result('ES5', STATUS.VIOLATION, `衝突（${ends.join(' ⇄ ')}）已記為見過而無處置結構、亦未交 RS4 核對`, eid)))
         }
     }

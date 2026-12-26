@@ -5,10 +5,13 @@
 //   皆為另一類之封存;④essenceHistory、主張之 history(只對 revise 記 before):不足以逆推完整狀態。——無任何既有能力可回到指定版本,故新增本函數。
 // 【回退之唯一來源是 .prev】只在 .prev 之版本恰為 toVersion(且低於現版)時可回退;不是者明確拒絕(refused,附原因碼與現況),不猜、不由 changelog 逆推。
 //   (實務上緊接於升版之後之回退成立;其後若有只落帳之寫入,.prev 已被覆蓋為同版,即無從回退——須另有逐版快照才能回到任意版,見 sgud 狀態之已知缺口。)
-// 【步驟】①取執行鎖(給 lockFile 時;管線持鎖中即拒絕)→ ②選主核心(coreForKey)、讀現版與 .prev、驗可回退 → ③被回退之版本封存(狀態檔複本,標記 rollback;
-//   主檔仍在直到被新內容以 CAS 取代,無「無主檔」之空窗)→ ④寫回退後之狀態(.prev 之內容＋一筆 changelog:mode 'rollback'、produced〔stage 'rollback'、不呼叫 AI 故
-//   seat／provider 同時 null、stamp 為 null〕;version 即 toVersion)→ ⑤md 投影與 cores 記錄重渲染(coreProjection.writeProjections;需 opt.domain＝管線所用之 domain)
-//   → ⑥結案該核心之待判(比照 regenCore:以核心 id 為鍵之持久物全集;舊登錄與舊裁示不得作用於回退後之條目)。
+// 【步驟】①取執行鎖(給 lockFile 時;管線持鎖中即拒絕)→ ②選主核心(coreForKey)、讀現版與待判、判是否續作;否則讀 .prev、驗可回退 → ③組回退後之狀態(.prev 之內容
+//   ＋一筆 changelog:mode 'rollback'、produced〔stage 'rollback'、不呼叫 AI 故 seat／provider 同時 null、stamp 為 null〕;version 即 toVersion)→ ④投影之材料讀畢
+//   (筆記、推定判定,並先渲染一次)→ ⑤被回退之版本封存(狀態檔複本,標記 rollback;主檔仍在直到被新內容以 CAS 取代,無「無主檔」之空窗)→ ⑥投影未完成之標記
+//   (dirty)→ 寫狀態(本次渲染之雜湊已於④算出並列入,一次寫成——其後之投影不再存檔,.prev 即被回退之版本)→ ⑦md 投影與 cores 記錄重渲染(coreProjection.writeProjections;需 opt.domain＝管線所用之 domain)→ ⑧結案該核心之待判(比照 regenCore:
+//   以核心 id 為鍵之持久物全集;舊登錄與舊裁示不得作用於回退後之條目)。
+// 【中斷與續作】⑥寫狀態之前任一步失敗者什麼都沒改(標記與複本撤回);之後失敗者重跑同一指令即續作——現版末筆 changelog 為 rollback,且標記仍在(投影未完成)或
+//   仍有登錄時刻不晚於該次回退之待判:只補投影與結案,不再封存、不再寫 changelog,回傳之 archived 為空。皆已完成者照常拒絕(to-version-not-lower)。
 // 【連動】已用筆記(consumed)、已見(seen)、已見衝突等隨狀態回到該版之值——回退之版本所消化之筆記回到「未消化」,下一輪依既有選篇規則重新處理(重處理走既有路徑)。
 //   失敗帳與影響留待不動(退避僅影響排序)。
 // 【md 之 changelog 末筆】回退之 changelog 筆沿用回退後版本末筆之 batch——渲染之 front matter「notes」取末筆之 batch,如此回退後之 md 與該版當時之 md 逐位元組相同。
@@ -18,13 +21,21 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { acquireLock, jsonClone as clone, makeProduced, msOfTimeTZParam, normalizeConcept, pkgIdOf, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
+import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
+import { jsonClone as clone, makeProduced, msOfTimeTZParam, normalizeConcept, pkgIdOf, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
+import { strictReader, boolOf, estrOf } from '../core/extractOptions.mjs'
+import { intakeLineOf, intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
 import { coreForKey } from '../stores/conceptSelection.mjs'
+import { coreMdFileOf, dirtyFileOf, markDirty } from '../stores/coreResume.mjs'
 import { ARCHIVE_TAGS, coreAuxDirs, coreStoreOf } from '../stores/coreStore.mjs'
 import { createNoTopCache } from '../stores/contentCache.mjs'
-import { writeProjections } from '../stores/coreProjection.mjs'
+import { renderOf, writeProjections } from '../stores/coreProjection.mjs'
 import { NO_TOP_CACHE_FILE } from '../stores/extractFiles.mjs'
 import { EXTRACT_API_HINT, coreHoldsToCloseOf } from '../stores/extractHolds.mjs'
+import { lockOptOf, runInOpLock } from './opLock.mjs'
+
+/** rollbackCore 可給之選項鍵 */
+const ROLLBACK_OPT_KEYS = Object.freeze(['dirs', 'domain', 'toVersion', 'lockFile', 'staleMs', 'stamp', 'by', 'clock', 'dryRun'])
 
 /**
  * 回退被拒之原因碼(refused 之值;rollbackCore 之回傳):
@@ -57,12 +68,14 @@ export const ROLLBACK_REFUSED = Object.freeze({
  * @param {String} [opt.lockFile] 輸入執行鎖檔路徑(與管線同一把)，給了即取鎖、管線持鎖中即拒絕
  * @param {Integer} [opt.staleMs] 輸入取鎖時持鎖者未宣告陳舊期限所用之毫秒數
  * @param {String} [opt.stamp] 輸入封存檔名之時間戳，預設 clock.stamp8()
- * @param {String} [opt.by='api'] 輸入執行者(待判結案之處置方式記之)
+ * @param {String} [opt.by='api'] 輸入執行者(待判結案之處置方式記之;壓成單行)
  * @param {Object} [opt.clock] 輸入時鐘(取 iso8、stamp8)，未給依預設時區；iso8() 為寫入時刻(產出鏈之格式:YYYY-MM-DDTHH:mm:ss±hh:mm,不收 Z 與毫秒)
  * @param {Boolean} [opt.dryRun=false] 輸入預演:只驗可否回退並回 plan,不寫任何東西
  * @returns {Promise} 回傳 Promise，resolve 回傳 { ok:Boolean, notFound?:Boolean, locked?:Boolean, refused?:String(ROLLBACK_REFUSED 之值), dryRun?:Boolean, concept, coreId,
- *   fromVersion, toVersion, archived:Array(被回退之版本之封存檔), holdsResolved:Array(結案之登錄鍵), produced?:Object(寫入 changelog 之產出鏈), plan?:{ coreId, fromVersion, toVersion, archive:Boolean, holds:Array }(預演), messages:Array }
- * @throws {Error} stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState 時拋出;時鐘之寫入時刻非帶時差之時刻字串
+ *   fromVersion, toVersion, archived:Array(被回退之版本之封存檔), holdsResolved:Array(結案之登錄鍵), produced?:Object(寫入 changelog 之產出鏈), plan?:{ coreId, fromVersion, toVersion, archive:Boolean, holds:Array }(預演), messages:Array };
+ *   執行鎖釋放失敗者 messages 末項寫明(ok 不變);本體拋錯而釋放亦失敗者拋新錯誤(訊息＝原錯誤之訊息加該說明,cause 為原錯誤,原有之 code 帶出)
+ * @throws {Error} stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState、opt 含不認得之鍵、或 lockFile／staleMs／stamp／dryRun 給了而無效
+ *   (訊息「invalid opt.<鍵>: must be <種類>」)時拋出,皆先於任何讀寫;時鐘之寫入時刻非帶時差之時刻字串
  *   (invalid opt.clock.iso8(): …)或不合產出鏈之格式時拋出(任何寫入前;預演不取時刻、不檢)
  * @example
  * need test in nodejs.
@@ -88,88 +101,130 @@ export async function rollbackCore(stores, conceptArg, opt = {}) {
     if (!['get', 'replace', 'select'].every((m) => isfun(stores.holds?.[m]))) {
         throw new Error(`rollbackCore 需要 holds 集合（具 get／replace／select 方法；${EXTRACT_API_HINT.holdsStore}）——該核心之未結待判須隨回退結案`)
     }
+    const rd = strictReader('rollbackCore', opt, 'opt', ROLLBACK_OPT_KEYS)
+    const lockOpt = lockOptOf(rd)
+    const dryRun = boolOf(rd, 'dryRun', false)
+    const ownStamp = estrOf(rd, 'stamp')
     const messages = []
     const fail = (refused, text, extra = {}) => ({ ok: false, refused, notFound: refused === ROLLBACK_REFUSED.noCore, archived: [], holdsResolved: [], messages: [...messages, text], ...extra })
     if (!isestr(conceptArg)) return fail(ROLLBACK_REFUSED.noCore, `找不到概念「${conceptArg}」的核心知識`)
 
-    let lock = null
-    if (isestr(opt.lockFile)) {
-        lock = acquireLock(opt.lockFile, Number.isInteger(opt.staleMs) && opt.staleMs > 0 ? { staleMs: opt.staleMs } : {})
-        if (!lock.ok) return { ok: false, locked: true, archived: [], holdsResolved: [], messages: [`管線執行中，未回退：${lock.message}`] }
-    }
-    try {
-        const dirs = opt.dirs
-        const clock = isfun(opt.clock?.iso8) && isfun(opt.clock?.stamp8) ? opt.clock : resolveClockCfg(opt.clock)
-        const at = clock.iso8()
-        const stamp = isestr(opt.stamp) ? opt.stamp : clock.stamp8()
-        const by = isestr(opt.by) ? opt.by.trim() : 'api'
-        const key = normalizeConcept(conceptArg)
-        const cores = await stores.cores.select()
-        const target = coreForKey(cores, 'concept', key) || coreForKey(cores, 'category', key)
-        if (!target) return fail(ROLLBACK_REFUSED.noCore, `找不到概念「${conceptArg}」的核心知識`)
-        const id = target.id
-        const store = coreStoreOf(dirs)
-        const cur = store.load(id)
-        if (cur.status !== 'ok') return fail(ROLLBACK_REFUSED.stateUnreadable, `概念「${target.concept}」之狀態檔不是可寫之正常狀態（${cur.status}${cur.error ? `：${cur.error}` : ''}），不回退（先跑一輪提煉段之維護修復）`, { concept: target.concept, coreId: id })
-        const prev = store.loadPrev(id)
-        const from = cur.state.version
-        const base = { concept: target.concept, coreId: id, fromVersion: from }
-        if (prev.status !== 'ok') return fail(ROLLBACK_REFUSED.noPrev, `概念「${target.concept}」（現為 v${from}）無上一份狀態（.prev）可讀（${prev.status}），不回退`, base)
-        const to = opt.toVersion === undefined || opt.toVersion === null ? prev.state.version : opt.toVersion
-        if (!(Number.isInteger(to) && to >= 0)) return fail(ROLLBACK_REFUSED.toVersionInvalid, 'toVersion 須為非負整數', base)
-        if (to >= from) return fail(ROLLBACK_REFUSED.toVersionNotLower, `概念「${target.concept}」現為 v${from}，toVersion ${to} 不低於現版，不回退`, { ...base, toVersion: to })
-        if (prev.state.version !== to) return fail(ROLLBACK_REFUSED.versionUnavailable, `概念「${target.concept}」現為 v${from}，上一份狀態（.prev）為 v${prev.state.version}，無從回到 v${to}（只可回到 .prev 之版本；回退來源唯一為 .prev）`, { ...base, toVersion: to })
-        if (normalizeConcept(prev.state.concept) !== normalizeConcept(cur.state.concept)) return fail(ROLLBACK_REFUSED.prevMismatch, `上一份狀態屬概念「${prev.state.concept}」而非「${cur.state.concept}」，不回退`, { ...base, toVersion: to })
+    stores = intakeStoresOf(stores)
+    return runInOpLock(lockOpt, {
+        onLocked: (m) => ({ ok: false, locked: true, archived: [], holdsResolved: [], messages: [`管線執行中，未回退：${m}`] }),
+        onLeft: (r, why) => ({ ...r, messages: [...r.messages, why] }),
+        body: async () => {
+            const dirs = opt.dirs
+            const clock = isfun(opt.clock?.iso8) && isfun(opt.clock?.stamp8) ? opt.clock : resolveClockCfg(opt.clock)
+            const by = isestr(opt.by) ? intakeLineOf(opt.by) : 'api'
+            const key = normalizeConcept(conceptArg)
+            const cores = await stores.cores.select()
+            const log = lineLogOf({ warn: (m) => messages.push(m) })
+            const store = coreStoreOf(dirs, { log })
+            const aux = coreAuxDirs(dirs)
+            // 寫入時刻(只於真要寫入時取;預演不取):須帶時差,不合即拋
+            const timeOf = () => {
+                const at = clock.iso8()
+                msOfTimeTZParam(at, 'opt.clock.iso8()', { required: true })
+                return at
+            }
+            // 投影之材料:筆記全表與出處之推定判定(逐篇讀 md 者只讀一次,寫入前之渲染已讀者寫入後不再讀)
+            const envOf = async (at) => {
+                const notesById = new Map((await stores.notes.select()).map((n) => [n.id, n]))
+                const noTop = createNoTopCache(path.join(dirs.state, NO_TOP_CACHE_FILE), opt.domain.evidenceRule ?? null)
+                const memo = new Map()
+                const noTopOf = (nid) => {
+                    if (!memo.has(nid)) memo.set(nid, noTop.of(notesById.get(nid)))
+                    return memo.get(nid)
+                }
+                return { aux, at, stamp: ownStamp ?? clock.stamp8(), store, log, cores, stores, notesById, noTopOf }
+            }
+            const closeAll = async (list, at, a, b) => {
+                const how = `回退（rollbackCore；執行者 ${by}）：核心已自 v${a} 回退至 v${b}，其後各版之條目不再存在，舊登錄與舊裁示不得作用於回退後之條目`
+                for (const h of list) await resolveHold(stores.holds, h.id, { at, how })
+                if (list.length) messages.push(`已結案該核心之待判 ${list.length} 則`)
+                return list.map((h) => h.id)
+            }
+            const target = coreForKey(cores, 'concept', key) || coreForKey(cores, 'category', key)
+            if (!target) return fail(ROLLBACK_REFUSED.noCore, `找不到概念「${conceptArg}」的核心知識`)
+            const id = target.id
+            const file = coreMdFileOf(dirs, id, target)
+            const dirty = dirtyFileOf(aux, id)
+            const cur = store.load(id)
+            if (cur.status !== 'ok') return fail(ROLLBACK_REFUSED.stateUnreadable, `概念「${target.concept}」之狀態檔不是可寫之正常狀態（${cur.status}${cur.error ? `：${cur.error}` : ''}），不回退（先跑一輪提煉段之維護修復）`, { concept: target.concept, coreId: id })
+            const from = cur.state.version
+            const base = { concept: target.concept, coreId: id, fromVersion: from }
+            const holds = await coreHoldsToCloseOf(stores.holds, id)
 
-        const holdsToClose = await coreHoldsToCloseOf(stores.holds, id)
-        const info = { ...base, toVersion: to }
-        if (opt.dryRun === true) {
-            messages.push(`預演：將回退「${target.concept}」v${from} → v${to}（封存現版狀態檔複本 1 份、重渲染 md 與記錄、結案待判 ${holdsToClose.length} 則）；未寫入`)
-            return { ok: true, dryRun: true, ...info, archived: [], holdsResolved: [], plan: { coreId: id, fromVersion: from, toVersion: to, archive: true, holds: holdsToClose.map((h) => h.id) }, messages }
-        }
+            // 續作(見檔頭【中斷與續作】):現版即前次回退所寫者,只補其未完成之投影與結案
+            const last = cur.state.changelog.at(-1)
+            const again = opt.toVersion === undefined || opt.toVersion === null || opt.toVersion === from
+            if (again && last?.mode === 'rollback' && last.version === from) {
+                const left = holds.filter((h) => Date.parse(h.at) <= Date.parse(last.at))
+                const undone = fs.existsSync(dirty)
+                if (undone || left.length) {
+                    const info = { ...base, fromVersion: last.from, toVersion: from }
+                    const todo = `${undone ? '重渲染 md 與記錄、' : ''}結案待判 ${left.length} 則`
+                    if (dryRun) return { ok: true, dryRun: true, ...info, archived: [], holdsResolved: [], plan: { coreId: id, fromVersion: last.from, toVersion: from, archive: false, holds: left.map((h) => h.id) }, messages: [`預演：前次回退「${target.concept}」v${last.from} → v${from} 中斷於狀態寫入之後，將續作（${todo}）；未寫入`] }
+                    const at = timeOf()
+                    if (undone) await writeProjections({ id, file, state: cur.state, env: await envOf(at), domain: opt.domain })
+                    messages.push(`前次回退「${target.concept}」v${last.from} → v${from} 中斷於狀態寫入之後，已續作（${todo}）`)
+                    const holdsResolved = await closeAll(left, at, last.from, from)
+                    return { ok: true, ...info, archived: [], holdsResolved, produced: last.produced, messages }
+                }
+            }
 
-        // 寫入時刻先驗、產出鏈先組(不呼叫 AI;輪次外 stamp 為 null),皆於任何寫入前:時鐘值須帶時差(null、undefined 在 makeProduced 視為未給而取現在,
-        //   原值到寫投影時才拋——狀態已回退);帶時差而非產出鏈之格式(Z、毫秒)由 makeProduced 拒。不合即拋,不留封存複本
-        msOfTimeTZParam(at, 'opt.clock.iso8()', { required: true })
-        const produced = makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at })
-        // ③被回退之版本封存(複本;主檔仍在)
-        const snap = store.snapshot(id, ARCHIVE_TAGS.rollback, stamp)
-        const archived = snap ? [snap.replace(/\\/g, '/')] : []
-        messages.push(archived.length ? `已封存被回退之 v${from}：${archived[0]}` : `無狀態檔複本可封存（v${from}）`)
-        // ④回退後之狀態:.prev 之內容＋一筆 rollback 之 changelog(produced 見上);renderHashes 取現版者(磁碟上之 md 即現版所渲染——
-        //   否則手改偵測把現版之 md 當成手改而另存)
-        const restored = clone(prev.state)
-        const lastBatch = Array.isArray(restored.changelog?.[restored.changelog.length - 1]?.batch) ? restored.changelog[restored.changelog.length - 1].batch : []
-        restored.changelog = [...(Array.isArray(restored.changelog) ? restored.changelog : []), { version: to, at, mode: 'rollback', batch: [...lastBatch], from, by, produced }]
-        restored.renderHashes = Array.isArray(cur.state.renderHashes) ? [...cur.state.renderHashes] : []
-        let saved
-        try {
-            saved = store.save(id, restored, { expectRev: cur.state.rev })
-        }
-        catch (e) {
-            if (snap) fs.rmSync(snap, { force: true })
-            return fail(ROLLBACK_REFUSED.stateUnreadable, `回退未寫入（${e.message}）`, info)
-        }
-        // ⑤md 投影與 cores 記錄(高水位:記錄之 rev、id 計數不倒退;條目編號之新配發不與被回退之版本撞號)
-        const notes = await stores.notes.select()
-        const notesById = new Map(notes.map((n) => [n.id, n]))
-        const noTop = createNoTopCache(path.join(dirs.state, NO_TOP_CACHE_FILE), opt.domain.evidenceRule ?? null)
-        const env = { aux: coreAuxDirs(dirs), at, stamp, store, log: { warn: (m) => messages.push(m) }, cores, stores, notesById, noTopOf: (nid) => noTop.of(notesById.get(nid)) }
-        await writeProjections({ id, file: target.file || path.join(dirs.core, `${id}.md`), state: saved, env, domain: opt.domain })
-        messages.push(`已回退「${target.concept}」：v${from} → v${to}（md 與記錄已重渲染）`)
-        // ⑥結案該核心之待判(未結與已豁免;比照 regenCore)
-        const how = `回退（rollbackCore；執行者 ${by}）：核心已自 v${from} 回退至 v${to}，其後各版之條目不再存在，舊登錄與舊裁示不得作用於回退後之條目`
-        const holdsResolved = []
-        for (const h of holdsToClose) {
-            await resolveHold(stores.holds, h.id, { at, how })
-            holdsResolved.push(h.id)
-        }
-        if (holdsResolved.length) messages.push(`已結案該核心之待判 ${holdsResolved.length} 則`)
-        return { ok: true, ...info, archived, holdsResolved, produced, messages }
-    }
-    finally {
-        lock?.release?.()
-    }
+            const prev = store.loadPrev(id)
+            if (prev.status !== 'ok') return fail(ROLLBACK_REFUSED.noPrev, `概念「${target.concept}」（現為 v${from}）無上一份狀態（.prev）可讀（${prev.status}），不回退`, base)
+            const to = opt.toVersion === undefined || opt.toVersion === null ? prev.state.version : opt.toVersion
+            if (!(Number.isInteger(to) && to >= 0)) return fail(ROLLBACK_REFUSED.toVersionInvalid, 'toVersion 須為非負整數', base)
+            if (to >= from) return fail(ROLLBACK_REFUSED.toVersionNotLower, `概念「${target.concept}」現為 v${from}，toVersion ${to} 不低於現版，不回退`, { ...base, toVersion: to })
+            if (prev.state.version !== to) return fail(ROLLBACK_REFUSED.versionUnavailable, `概念「${target.concept}」現為 v${from}，上一份狀態（.prev）為 v${prev.state.version}，無從回到 v${to}（只可回到 .prev 之版本；回退來源唯一為 .prev）`, { ...base, toVersion: to })
+            if (normalizeConcept(prev.state.concept) !== normalizeConcept(cur.state.concept)) return fail(ROLLBACK_REFUSED.prevMismatch, `上一份狀態屬概念「${prev.state.concept}」而非「${cur.state.concept}」，不回退`, { ...base, toVersion: to })
+
+            const info = { ...base, toVersion: to }
+            if (dryRun) {
+                messages.push(`預演：將回退「${target.concept}」v${from} → v${to}（封存現版狀態檔複本 1 份、重渲染 md 與記錄、結案待判 ${holds.length} 則）；未寫入`)
+                return { ok: true, dryRun: true, ...info, archived: [], holdsResolved: [], plan: { coreId: id, fromVersion: from, toVersion: to, archive: true, holds: holds.map((h) => h.id) }, messages }
+            }
+
+            // 寫入時刻先驗、產出鏈先組(不呼叫 AI;輪次外 stamp 為 null),皆於任何寫入前:時鐘值須帶時差(null、undefined 在 makeProduced 視為未給而取現在,
+            //   原值到寫投影時才拋——狀態已回退);帶時差而非產出鏈之格式(Z、毫秒)由 makeProduced 拒。不合即拋,不留封存複本
+            const at = timeOf()
+            const produced = makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at })
+            // ③回退後之狀態:.prev 之內容＋一筆 rollback 之 changelog(produced 見上)
+            const restored = clone(prev.state)
+            const lastBatch = Array.isArray(restored.changelog?.[restored.changelog.length - 1]?.batch) ? restored.changelog[restored.changelog.length - 1].batch : []
+            restored.changelog = [...(Array.isArray(restored.changelog) ? restored.changelog : []), { version: to, at, mode: 'rollback', batch: [...lastBatch], from, by, produced }]
+            // ④材料於寫入前讀畢:筆記、推定判定之快取,並先渲染一次(所引筆記之 md 於此讀入並記住;版型拋錯者亦於此拋)——讀不到即拋,什麼都沒改
+            const env = await envOf(at)
+            //   renderHashes 取現版者加本次渲染(末筆):磁碟上之 md 即現版所渲染,缺之則手改偵測把它當成手改而另存;本次者先列入,投影即不再存一次檔
+            const { hash } = renderOf(restored, opt.domain, env, id)
+            restored.renderHashes = [...(cur.state.renderHashes || []).filter((h) => h !== hash), hash].slice(-2)
+            // ⑤被回退之版本封存(複本;主檔仍在)
+            const snap = store.snapshot(id, ARCHIVE_TAGS.rollback, env.stamp)
+            const archived = snap ? [snap.replace(/\\/g, '/')] : []
+            messages.push(archived.length ? `已封存被回退之 v${from}：${archived[0]}` : `無狀態檔複本可封存（v${from}）`)
+            // ⑥投影未完成之標記先於狀態(其後任一步中斷,重跑本函數或管線下一輪皆據以接續),再寫狀態;標記或狀態未寫入者撤回本次所立之標記與複本
+            let undoMark = () => ''
+            let saved
+            try {
+                undoMark = markDirty(aux, id, at)
+                saved = store.save(id, restored, { expectRev: cur.state.rev })
+            }
+            catch (e) {
+                // 撤回不拋;刪不掉者寫明(標記留著只使下輪多補一次投影,複本留著不影響任何讀取)
+                const left = [undoMark(), snap && fsDeleteFileSafe(snap).error ? snap : ''].filter(Boolean)
+                return fail(ROLLBACK_REFUSED.stateUnreadable, `回退未寫入（${e.message}）${left.length ? `；下列檔案未能撤回：${left.map((f) => f.replace(/\\/g, '/')).join('、')}` : ''}`, info)
+            }
+            // ⑦md 投影與 cores 記錄(高水位:記錄之 rev、id 計數不倒退;條目編號之新配發不與被回退之版本撞號)
+            await writeProjections({ id, file, state: saved, env, domain: opt.domain })
+            messages.push(`已回退「${target.concept}」：v${from} → v${to}（md 與記錄已重渲染）`)
+            // ⑧結案該核心之待判(未結與已豁免;比照 regenCore)
+            const holdsResolved = await closeAll(holds, at, from, to)
+            return { ok: true, ...info, archived, holdsResolved, produced, messages }
+        },
+    })
 }
 
 export default { ROLLBACK_REFUSED, rollbackCore }

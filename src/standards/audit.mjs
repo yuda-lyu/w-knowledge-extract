@@ -25,11 +25,11 @@
 
 import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
-import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { STATUS, result, createStandardsTally, standardsScanOf, retryRequestedOf, noteDocIdOf } from '../core/capturePackage.mjs'
 import { aiStandardRowOf, createMaterialReader } from '../core/relatePackage.mjs'
+import { strictReader, boolOf, countOf, funOf, strListOf } from '../core/extractOptions.mjs'
 import { checkCore, es5CtxOf } from './coreStandards.mjs'
 import { CLAIM_OBJECT, stockNeedsOf } from './supportStock.mjs'
 import { orphanNeedsOf } from './orphanCheck.mjs'
@@ -55,6 +55,12 @@ const PROGRESS_STDS = Object.freeze(['ES9', 'ES8', 'ES14', 'ES11'])
 /** 以出處材料判定之標準 */
 const MATERIAL_STDS = Object.freeze(['ES2', 'ES16'])
 
+/** 掃描可給之選項鍵 */
+const AUDIT_OPT_KEYS = Object.freeze(['only', 'material', 'materialOf', 'onNote', 'maxIds', 'disputeCheck', 'nowMs'])
+
+/** opt.disputeCheck 可給之鍵(同設定之 extract.standards.disputeCheck,可整節交入;本掃描只讀 minVersions、waitDays) */
+const DISPUTE_OPT_KEYS = Object.freeze(['perRun', 'minVersions', 'waitDays', 'maxTries'])
+
 /** opt.material 為 false 時 ES2／ES16 之未能判定說明 */
 const NO_MATERIAL_DETAIL = '未讀筆記材料（material:false），數字紮根無從判定'
 
@@ -74,12 +80,36 @@ function auditDomainOf(d) {
 }
 
 /**
+ * 掃描選項之檢核(任何讀取之前;給了而無效即拋,未給才用預設——core/extractOptions)
+ *
+ * @param {*} opt 輸入選項
+ * @returns {Object} 回傳 { only:Set|null, useMaterial, materialOf, onNote, maxIds, minVersions, waitDays, nowMs }(minVersions、waitDays 未給為 undefined)
+ * @throws {Error} opt 非一般物件、含不認得之鍵、或某鍵給了而無效時拋出
+ */
+function auditOptOf(opt) {
+    const rd = strictReader('auditExtractStandards', opt, 'opt', AUDIT_OPT_KEYS)
+    const only = strListOf(rd, 'only')
+    const dsp = rd.strict('disputeCheck', {}, isobj, 'an object')
+    const rdd = strictReader('auditExtractStandards', dsp, 'opt.disputeCheck', DISPUTE_OPT_KEYS)
+    return {
+        only: only ? new Set(only) : null,
+        useMaterial: boolOf(rd, 'material', true),
+        materialOf: funOf(rd, 'materialOf'),
+        onNote: funOf(rd, 'onNote'),
+        maxIds: countOf(rd, 'maxIds', undefined, 0),
+        minVersions: countOf(rdd, 'minVersions', undefined, 0),
+        waitDays: rdd.strictNum('waitDays', undefined, { min: 0 }, 'a non-negative number'),
+        nowMs: rd.strict('nowMs', null, Number.isFinite, 'a finite number') ?? Date.now(),
+    }
+}
+
+/**
  * 提煉檢定標準之符合度掃描(唯讀)
  *
  * @param {Object} deps 輸入 { stores:{ notes, cores, relations?(範圍含 ES5 時必給), holds?, checks? }, dirs(每輪依賴之 dirs;取 core、coreState、state),
  *   domain(提煉 domain), relateDomain?(關聯 domain;範圍含 ES5 時必給——衝突型之判定), locale?(語言設定;ES3 只適用於臺灣正體,其餘逐條目列不適用;未給＝正體) }
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Array} [opt.only] 輸入只跑這些標準 id(未給或空陣列＝全部:逐件判定之標準與 AI 標準之列;不認得之 id 略過)
+ * @param {Array} [opt.only] 輸入只跑這些標準 id(未給＝全部:逐件判定之標準與 AI 標準之列;空陣列＝一項都不選;不認得之 id 略過)
  * @param {Boolean} [opt.material=true] 輸入 ES2／ES16 是否讀出處筆記之材料;false 時含數字者記未能判定(給了 materialOf 者以之為準)
  * @param {Function} [opt.materialOf] 輸入 (筆記記錄) => 材料字串｜null(不可得):呼叫端已有之材料(內容章＋原文標題＋發布時間;本掃描不讀 md)
  * @param {Function} [opt.onNote] 輸入 (筆記記錄, md) => void:給了即逐篇讀 md(全量走訪),每篇讀得到 md 者回呼一次;只在範圍含 ES2／ES16、
@@ -93,7 +123,8 @@ function auditDomainOf(d) {
  *   total?, due?(ES9／ES8／ES11 讀到檢核紀錄時;ES14 恆附,其判定欄由狀態推得) }|null }(範圍內有 AI 標準時才有;欄為 null＝來源集合未給,
  *   列為 null＝來源集合皆未給——ES14 之來源為核心狀態,恆有列),
  *   checksRead:Boolean(範圍內有 AI 標準且讀到 checks 集合) }
- * @throws {Error} deps.stores 缺 notes／cores 之 select、缺 deps.dirs 或 deps.domain、範圍含 ES5 而缺 relations 或 relateDomain 時拋出
+ * @throws {Error} deps.stores 缺 notes／cores 之 select、缺 deps.dirs 或 deps.domain、範圍含 ES5 而缺 relations 或 relateDomain、opt 給了而非一般物件、含不認得之鍵
+ *   或某鍵給了而無效(訊息「invalid opt.<鍵>: must be <種類>」)時拋出;opt 之檢核先於任何讀取
  * @example
  * need test in nodejs.
  *
@@ -111,18 +142,15 @@ export async function auditExtractStandards(deps, opt = {}) {
         throw new Error('auditExtractStandards 需要 deps.dirs（同每輪依賴之 dirs：核心狀態檔與其上一版、內容鍵快取由此取得——core、state）')
     }
     const domain = auditDomainOf(deps.domain)
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const { only, useMaterial, materialOf, onNote, maxIds, minVersions, waitDays, nowMs } = auditOptOf(opt)
 
-    const only = isarr(opt.only) && opt.only.length ? new Set(opt.only) : null
-    const useMaterial = opt.material !== false
-    const materialOf = isfun(opt.materialOf) ? opt.materialOf : null
-    const onNote = isfun(opt.onNote) ? opt.onNote : null
     // 待判登錄(一次讀;集合可缺):使用者豁免映射回四態(累計器)、ES15 之登錄查核、ES5 之已交衝突核對、AI 標準之待判數
     const allHolds = isfun(stores.holds?.select) ? await stores.holds.select() : null
     const tally = createStandardsTally(EXTRACT_STANDARDS, {
-        module: 'extract', only, holds: allHolds, maxIds: opt.maxIds,
+        module: 'extract',
+        only,
+        holds: allHolds,
+        maxIds,
         // 未讀材料者之未能判定註明其因(不是材料不可得)
         detailOf: (r) => (!useMaterial && !materialOf && MATERIAL_STDS.includes(r.std) && r.status === STATUS.UNDETERMINED ? NO_MATERIAL_DETAIL : r.detail),
     })
@@ -145,7 +173,6 @@ export async function auditExtractStandards(deps, opt = {}) {
     const wantProgress = (!!checkRows && progressIds.some((id) => id !== ES14.std)) || wantDispute
     const progress = Object.fromEntries(progressIds.map((id) => [id, { total: 0, due: 0 }]))
     if (progress.ES14) Object.assign(progress.ES14, { checked: 0, pass: 0, violation: 0, undetermined: 0, na: 0, stale: 0 })
-    const nowMs = Number.isFinite(opt.nowMs) ? opt.nowMs : Date.now()
     let coreCount = 0
     if (scanIds.length || wantProgress) {
         const notes = await stores.notes.select()
@@ -163,7 +190,6 @@ export async function auditExtractStandards(deps, opt = {}) {
         const cache = wantProgress ? createContentCache(path.join(deps.dirs.state || '', CONTENT_CACHE_FILE), domain) : null
         const noteKeyOf = (nid) => String(cache?.keyOf(noteById.get(nid)) ?? '')
         const disputeHolds = wantDispute && allHolds ? disputeHoldSetsOf(allHolds, retryRequestedOf) : new Map()
-        const disputeOpt = isobj(opt.disputeCheck) ? opt.disputeCheck : {}
         const cores = await stores.cores.select()
         const store = coreStoreOf(deps.dirs)
         for (const c of cores) {
@@ -191,7 +217,7 @@ export async function auditExtractStandards(deps, opt = {}) {
                 }
                 if (progress.ES14) {
                     // ES14:已檢、合格、版本過時由狀態之 doubtChecks 推得;受檢＝未解決且帶存疑;到期與專步同一判定(待判中、已豁免而無新存疑者不計)
-                    const p = disputeProgressOf(lr.state, { minVersions: disputeOpt.minVersions, waitDays: disputeOpt.waitDays, nowMs, heldIds: disputeHeldIdsOf(lr.state, disputeHolds.get(c.id)), keyOf: noteKeyOf })
+                    const p = disputeProgressOf(lr.state, { minVersions, waitDays, nowMs, heldIds: disputeHeldIdsOf(lr.state, disputeHolds.get(c.id)), keyOf: noteKeyOf })
                     for (const k of Object.keys(p)) progress.ES14[k] += p[k]
                 }
             }

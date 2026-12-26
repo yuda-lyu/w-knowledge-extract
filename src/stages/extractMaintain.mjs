@@ -16,11 +16,13 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { appendJsonlRows, oneline, jsonClone as clone } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
 import { openDeletions } from '../core/relatePackage.mjs'
 import { isPrimaryCore } from '../stores/conceptSelection.mjs'
 import { saveNoTopCache } from '../stores/contentCache.mjs'
-import { evidenceSnapshot, persistMechanical, renderOf, repairCore, writeProjections } from '../stores/coreProjection.mjs'
+import { evidenceSnapshot, persistMechanical, recordOf, renderOf, repairCore, writeProjections } from '../stores/coreProjection.mjs'
+import { clearDirty, coreMdFileOf, regenHeldOf } from '../stores/coreResume.mjs'
 import { citedNotesOf, essenceNeedOf, releaseHeld, withdrawSources, withdrawnOf } from '../stores/coreState.mjs'
 import { EDGE_SEEN_FILE, EXTRACT_LEDGER_SHAPES, IMPACT_LEDGER_FILE, IMPACT_RETRY_FILE, readLedgerJson, saveLedgerJson } from '../stores/extractFiles.mjs'
 import { EXTRACT_API_HINT } from '../stores/extractHolds.mjs'
@@ -42,9 +44,9 @@ const STATE_REPAIR_FUSE = 5
 
 /**
  * 重練意圖之消化(每輪開工;ops/regenCore 先記之意圖):已完成者清該核心之失敗帳與影響留待後刪意圖(帳之寫者只有管線);
- *   未完成者(封存中途中斷)每輪 WARN(須見)、意圖留著——重跑 regenCore 即續作
+ *   未完成者(封存中途中斷)每輪 WARN(須見)、意圖留著——重跑 regenCore 即續作;其間該核心(與同鍵之選題)由管線一律略過(env.regenHeld;stores/coreResume)
  *
- * @param {Object} env 輸入本段環境(dirs、ledger、stamp)
+ * @param {Object} env 輸入本段環境(dirs、ledger、stamp;就地寫入 regenHeld)
  * @param {Object} log 輸入日誌
  * @returns {void} 無回傳值(就地清帳、刪除已完成之意圖)
  * @example
@@ -53,8 +55,10 @@ const STATE_REPAIR_FUSE = 5
  * consumeRegenIntents({ dirs, ledger, stamp }, log)
  */
 export function consumeRegenIntents(env, log) {
+    log = lineLogOf(log)
     const intents = readRegenIntents(env.dirs, { stamp: env.stamp, log })
     const ids = Object.keys(intents.cores)
+    env.regenHeld = regenHeldOf(Object.fromEntries(Object.entries(intents.cores).filter(([, it]) => it.done !== true)))
     if (!ids.length) return
     const retryFile = path.join(env.dirs.state, IMPACT_RETRY_FILE)
     let retry = null
@@ -63,13 +67,12 @@ export function consumeRegenIntents(env, log) {
     const left = {}
     for (const id of ids) {
         const it = intents.cores[id]
-        if (!isobj(it)) continue
         if (it.done !== true) {
             log.warn(`提煉重練意圖未完成：「${it.concept || id}」（${id}；${it.by || 'api'} 於 ${it.at || '?'} 發起）封存中途中斷，請重跑 regenCore 續作`)
             left[id] = it
             continue
         }
-        if (env.ledger.remove(coreLedgerKeyOf({ scope: it.scope, key: String(it.key) }))) ledgerTouched = true
+        if (env.ledger.remove(coreLedgerKeyOf({ scope: it.scope, key: it.key }))) ledgerTouched = true
         if (retry === null) retry = readLedgerJson(retryFile, { shape: EXTRACT_LEDGER_SHAPES.impactRetry, stamp: env.stamp, log }) || {}
         if (retry[id] !== undefined) {
             delete retry[id]
@@ -83,12 +86,16 @@ export function consumeRegenIntents(env, log) {
 }
 
 /**
- * 前次中斷者之投影補做(dirty 標記;無 AI):標記所指之核心可讀者以狀態重建投影並計一次修復,標記一律清除
+ * 前次中斷者之投影補做(dirty 標記;無 AI;置於待判之清掃之前——首次提煉中斷者於此才有記錄,否則其待判被當成核心不在):逐標記依狀態分流——
+ *   可讀(ok)→ 以狀態重建投影、併妥標記所載待併之分身、清標記,計一次修復;沒有正本(missing)→ 清標記;讀不到(error)、寫不進 → 保留標記、計入
+ *   maintainFailed(一核心一次)並記入 env.redoFailed(同輪之維護略過該核心:同一投影再寫一次只會再失敗、多計一次並推高 rev);上一版可還原(recovered)、
+ *   毀損或他版 → 保留標記,由同輪之維護隔離、修復或告警;重練未完成者(env.regenHeld)不動。狀態可讀而無記錄者補進本輪之 env.cores。逐核心隔離
  *
- * @param {Object} env 輸入本段環境(aux、cores、dirs、store)
+ * @param {Object} env 輸入本段環境(aux、cores〔未能補成而無記錄者就地補記;不寫入集合〕、dirs、store、regenHeld?;就地寫入 redoFailed:Set(核心 id)、redoRev:Map(核心 id → 補做前之 rev;
+ *   補做回寫渲染雜湊而推高 rev 者——清掃以之判待判之落盤是否完成))
  * @param {Object} domain 輸入提煉 domain
  * @param {Object} log 輸入日誌
- * @param {Object} stat 輸入本段統計(累計 repaired)
+ * @param {Object} stat 輸入本段統計(累計 repaired、maintainFailed)
  * @returns {Promise} 回傳 Promise，resolve 回傳 undefined
  * @example
  * need test in nodejs.
@@ -97,16 +104,45 @@ export function consumeRegenIntents(env, log) {
  * console.log(stat.repaired)
  */
 export async function redoDirtyProjections(env, domain, log, stat) {
+    log = lineLogOf(log)
+    env.redoFailed = new Set()
+    env.redoRev = new Map()
     if (fs.existsSync(env.aux.dirty)) {
         for (const id of fs.readdirSync(env.aux.dirty)) {
-            const r = env.store.load(id)
-            if (r.status === 'ok') {
-                const rec = env.cores.find((c) => c.id === id)
-                const wp = await writeProjections({ id, file: path.join(env.dirs.core, `${id}.md`), state: r.state, env, domain })
-                log.warn(`提煉投影補正[${r.state.concept}]：前次落盤中斷（${rec ? `記錄 rev ${rec.rev ?? '無'}` : '無記錄'} → 狀態 rev ${wp.state.rev}），已以狀態重建`)
-                stat.repaired++
+            if (env.regenHeld?.hasId(id)) continue
+            const rec = env.cores.find((c) => c.id === id)
+            const file = coreMdFileOf(env.dirs, id, rec)
+            // 無記錄者(首次寫入即中斷)仍視為既有核心:否則本輪選題當成新概念,另配 id 重跑
+            const addRec = (r) => {
+                if (r?.state && !env.cores.some((c) => c.id === id)) env.cores.push(recordOf(r.state, { id, file, prev: null }))
             }
-            fs.rmSync(path.join(env.aux.dirty, id), { force: true })
+            let r
+            try {
+                r = env.store.load(id)
+                if (r.status === 'ok') {
+                    env.redoRev.set(id, r.state.rev)
+                    const wp = await writeProjections({ id, file, state: r.state, env, domain })
+                    log.warn(`提煉投影補正[${r.state.concept}]：前次落盤中斷（${rec ? `記錄 rev ${rec.rev ?? '無'}` : '無記錄'} → 狀態 rev ${wp.state.rev}），已以狀態重建`)
+                    stat.repaired++
+                    if (wp.twins) stat.twinsMerged = (stat.twinsMerged || 0) + wp.twins
+                }
+                else if (r.status === 'missing') clearDirty(env.aux, id) // 確定沒有正本(已封存或從未寫成)
+                else if (r.status === 'error') throw new Error(`狀態檔讀取失敗（${r.error}）`)
+                else addRec(r) // 上一版可還原、毀損、他版:標記留著,由維護隔離與修復
+            }
+            catch (e) {
+                stat.maintainFailed++
+                env.redoFailed.add(id)
+                // 補記自成一段——其失敗屬同一件,只併記原因,不另計數、不中斷其他核心
+                let noRec = ''
+                try {
+                    addRec(r)
+                }
+                catch (e2) {
+                    noRec = `；核心記錄亦未能補記：${oneline(e2?.message, 100)}`
+                }
+                log.warn(`提煉維護失敗[${r?.state?.concept || id}]：投影補做未完成，留待下輪：${oneline(e?.message, 200)}${noRec}`)
+            }
         }
     }
 }
@@ -175,6 +211,7 @@ function finishImpact(env, log, stat) {
  * await maintainCores(env, domain, log, stat, 4)
  */
 export async function maintainCores(env, domain, log, stat, k) {
+    log = lineLogOf(log)
     const cache = env.contentCache
     if (!cache.enabled) log.info('提煉：domain 未提供內容鍵版本（contentKeyVersion），本輪不偵測筆記內容變更')
     const del = openDeletions(env.dirs.state)
@@ -200,6 +237,12 @@ export async function maintainCores(env, domain, log, stat, k) {
     let fuse = 0
     let fused = false
     for (const rec of env.cores.filter((c) => isPrimaryCore(c, env.cores))) {
+        // 本輪投影補做已失敗者不再維護(已計一次、標記仍在),打掉重練未完成者亦不動(照常維護會由上一版重建出被打掉之核心);
+        //   其重設內容基準之指示與關聯變更之事件皆留待下輪(同維護失敗者)
+        if (env.redoFailed?.has(rec.id) || env.regenHeld?.hasId(rec.id)) {
+            for (const nid of isarr(rec.noteIds) ? rec.noteIds : []) if (rebaselineIds.has(nid)) rebaselineKeep.add(nid)
+            continue
+        }
         try {
             let r = env.stateCache?.get(rec.id) || env.store.load(rec.id)
             if (r.status === 'recovered' || r.status === 'corrupt') {
@@ -212,6 +255,7 @@ export async function maintainCores(env, domain, log, stat, k) {
                 fuse++
                 if (r.status === 'corrupt') {
                     const moved = env.store.quarantine(rec.id, env.stamp)
+                    clearDirty(env.aux, rec.id) // 已無正本可補做
                     log.error(`提煉[${rec.concept}]：狀態檔毀損且無上一版（${oneline(r.error, 160)}），已隔離為 ${String(moved).replace(/\\/g, '/')}；本概念跳過、不覆寫。請自備份或版控還原狀態檔`)
                     continue
                 }
@@ -223,7 +267,7 @@ export async function maintainCores(env, domain, log, stat, k) {
             if (r.status !== 'ok') continue // 遺失而無上一版、他版、讀不了:由選中時之 loadState 記 ERROR 並落帳
             const before = clone(r.state) // 程式寫入之不變式(persistMechanical):以載入時之狀態為前
             let s = r.state
-            let touched = false
+            let touched = r.mended === true // 載入時補正了半個字元:寫回一次,磁碟即為補正後者
             const revivedIds = [] // 出處恢復而一併還原之 ES8 撤回(⑱;不變式須列入 touched)
             // ①首見:本版之前建立(無 lineage)者,以現值為基準——不視為變更(同摘要之同步雜湊回填)
             if (!isobj(s.lineage)) {

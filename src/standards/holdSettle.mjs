@@ -6,11 +6,14 @@
 // 【環境】各函數取提煉段之本段環境(env:stores.holds、stores.checks、at、promptId、notesById、noteKeyOf、supportCheck、store、cores、
 //   disputeHeld、disputeWaived)。
 
+import fs from 'fs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { count, holdKey, listHolds, oneline, pipelineDueOf, putHold, resolveHold, textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { RS4, checkKey, queueConflictCheck, recordCheck } from '../core/relatePackage.mjs'
 import { CORE_STATUS } from '../stores/conceptSelection.mjs'
+import { dirtyFileOf } from '../stores/coreResume.mjs'
 import { TERMINAL_SET, citedNotesOf } from '../stores/coreState.mjs'
 import { CORE_HOLD_OBJECT, ES15, EXTRACT_HOLD_NEXT, HOLD_STALE_HOW_PREFIX, HOLD_UNDO_HOW, extractHoldDeadlineOf, itemOidOf, parseItemOid } from '../stores/extractHolds.mjs'
 import { ES14, ES14_OBJECT } from './disputeCheck.mjs'
@@ -44,6 +47,7 @@ const CLAIM_HOLD_WORD = { [ES9.std]: '出處支持存量覆核判不了', [ES8.s
  * await registerHolds(env, ctx, { coreId, concept: '黑洞', ap: { exhausted: ['n-a'] } }, { undo })
  */
 export async function registerHolds(env, ctx, o, opt) {
+    ctx = { ...ctx, log: lineLogOf(ctx.log) }
     const ap = o.ap || {}
     const holds = env.stores.holds
     const deadline = extractHoldDeadlineOf(env.at)
@@ -182,6 +186,7 @@ export async function settleHolds(env, ctx, o, rev) {
  * await compensateHolds(env, ctx, '黑洞', undo)
  */
 export async function compensateHolds(env, ctx, concept, undo) {
+    ctx = { ...ctx, log: lineLogOf(ctx.log) }
     const holds = env.stores.holds
     const failed = []
     for (const u of [...undo].reverse()) {
@@ -200,9 +205,10 @@ export async function compensateHolds(env, ctx, concept, undo) {
  * 清掃已不適用之未結待判(維護段;置於重送名單之前——否則落盤未完成之假待判會被重送):逐類判準——
  *   筆記層(ES15、ES9):核心不在／落盤未完成(登錄之 rev 大於現 rev)／筆記已刪除／(ES15)已被存活條目引用;爭議(ES14):核心不在／落盤未完成／爭議不存在／
  *   終態／已不存疑;主張層(ES9 存量、ES8):核心不在／落盤未完成／主張不存在／終態;核心(存量處置):核心不在。結案方式以 HOLD_STALE_HOW_PREFIX 起頭。
+ *   「核心不在」＝已併入,或無記錄且無狀態檔、無投影未完成之標記(首次提煉中斷於寫記錄之前者只有後二者);打掉重練未完成者(env.regenHeld)不動,由續作結案。
  *   核心狀態走四態分流表(可讀者判;讀不了者不動),載入結果放 env.stateCache 供維護段重用(維護段用畢即清)
  *
- * @param {Object} env 輸入本段環境(stores.holds、store、cores、notesById、at)
+ * @param {Object} env 輸入本段環境(stores.holds、store、cores、aux、notesById、at、regenHeld?、redoRev?)
  * @param {Object} log 輸入日誌
  * @param {Object} stat 輸入統計(寫 holdsSwept)
  * @returns {Promise} 回傳 Promise，resolve 回傳 undefined
@@ -214,12 +220,16 @@ export async function compensateHolds(env, ctx, concept, undo) {
  * console.log(stat.holdsSwept)
  */
 export async function sweepStaleHolds(env, log, stat) {
+    log = lineLogOf(log)
     const holds = env.stores.holds
     const byCore = new Map(env.cores.map((c) => [c.id, c]))
     env.stateCache = new Map()
-    const stateOf = (id) => {
+    const loadOf = (id) => {
         if (!env.stateCache.has(id)) env.stateCache.set(id, env.store.load(id))
-        const r = env.stateCache.get(id)
+        return env.stateCache.get(id)
+    }
+    const stateOf = (id) => {
+        const r = loadOf(id)
         return r.status === 'ok' || r.status === 'recovered' ? r.state : null
     }
     let swept = 0
@@ -229,13 +239,15 @@ export async function sweepStaleHolds(env, log, stat) {
     }
     const coreGone = (coreId) => {
         const rec = byCore.get(coreId)
-        return !rec || rec.status === CORE_STATUS.merged
+        if (rec) return rec.status === CORE_STATUS.merged
+        return loadOf(coreId).status === 'missing' && !fs.existsSync(dirtyFileOf(env.aux, coreId))
     }
     for (const h of await listHolds(holds, { status: 'open' })) {
         const { coreId, id: sub } = parseItemOid(h.oid)
         const noteLayer = h.object === ES15.object && (h.std === ES15.std || h.std === ES9.std)
         const disputeLayer = h.object === ES14_OBJECT && h.std === ES14.std
         const claimLayer = h.object === CLAIM_OBJECT && (h.std === ES9.std || h.std === ES8.std)
+        if (env.regenHeld?.hasId(h.object === CORE_HOLD_OBJECT ? h.oid : coreId)) continue
         if (h.object === CORE_HOLD_OBJECT) {
             if (coreGone(h.oid)) await close(h, '核心不在')
             continue
@@ -247,7 +259,7 @@ export async function sweepStaleHolds(env, log, stat) {
         }
         const s = stateOf(coreId)
         if (!s) continue
-        if (Number(h.ctx?.rev) > Number(s.rev)) {
+        if (Number(h.ctx?.rev) > Number(env.redoRev?.get(coreId) ?? s.rev)) {
             await close(h, '落盤未完成')
             continue
         }

@@ -4,7 +4,7 @@
 //   (檢定標準 ES5:須逐條交代去向)。提煉段據回傳之列記錄「已見之衝突邊」——截斷而未呈現者不算見過。
 // 【衝突型由呼叫端給】衝突型之名屬關聯 domain(conflictType);不給即拋,不退回任何預設詞彙(退回會與提煉段所讀之衝突邊不一致)。
 
-import { cmp, textValueOf as str } from '../core/capturePackage.mjs'
+import { cmp, oneline, textValueOf as str } from '../core/capturePackage.mjs'
 
 
 /**
@@ -30,7 +30,7 @@ export function relationContextRows(edges, ctx = {}) {
     const titleOf = typeof ctx.titleOf === 'function' ? ctx.titleOf : (id) => id
     const cited = ctx.cited instanceof Set ? ctx.cited : new Set()
     const max = Number.isInteger(ctx.max) && ctx.max > 0 ? ctx.max : 40
-    const name = (id) => codeOf(id) || `〈${titleOf(id) || id}〉${cited.has(id) ? '（核心已引）' : '（非本批）'}`
+    const name = (id) => codeOf(id) || `〈${oneline(titleOf(id) || id, null)}〉${cited.has(id) ? '（核心已引）' : '（非本批）'}`
     const known = (id) => !!codeOf(id) || cited.has(id)
     const seen = new Set()
     const rows = []
@@ -43,7 +43,7 @@ export function relationContextRows(edges, ctx = {}) {
         const key = [a, b].sort().join('\u0000') + `\u0000${str(e?.type)}`
         if (seen.has(key)) continue
         seen.add(key)
-        rows.push({ id: str(e?.id), conflict, at: str(e?.updatedAt) || str(e?.createdAt), key, ends: [a, b], enforced: conflict && known(a) && known(b), body: `${name(a)} ↔ ${name(b)}〔${str(e?.type) || '關聯'}${conflict ? '；衝突' : ''}〕${str(e?.reason) ? `：${str(e.reason)}` : ''}` })
+        rows.push({ id: str(e?.id), conflict, at: str(e?.updatedAt) || str(e?.createdAt), key, ends: [a, b], enforced: conflict && known(a) && known(b), body: `${name(a)} ↔ ${name(b)}〔${oneline(e?.type, null) || '關聯'}${conflict ? '；衝突' : ''}〕${str(e?.reason) ? `：${oneline(e.reason, null)}` : ''}` })
     }
     rows.sort((x, y) => Number(y.conflict) - Number(x.conflict) || cmp(y.at, x.at) || cmp(x.key, y.key))
     let n = 0

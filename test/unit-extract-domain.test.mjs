@@ -4,7 +4,6 @@
 // 執行:在套件根 node <mocha> test/unit-extract-domain.test.mjs(暫存落 test/_tmp/extract-domain-<pid>〔tmpRoot〕,測完即刪〔removeRoots〕)
 
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
 import { createExtractDomain, EXTRACT_DOMAIN_MEMBERS, extractDomainShapeProblems, extractFeatureProblems } from '../src/domain/extractDomain.mjs'
 import { renderRules } from '../src/stores/stateDigest.mjs'
@@ -19,8 +18,86 @@ import { RELATE_SECTION_TITLES } from '../src/core/relatePackage.mjs'
 import { createSummarizeDomain, QUANT_RULE } from './tools/summarizeForTest.mjs'
 import { QUANT_VOCAB } from './tools/quantVocab.mjs'
 import { promptArgsOf, PROMPT_MEMBERS } from './tools/promptInputs.mjs'
+import { WS_VARIANTS, assertOneLined, richCoreState } from './tools/extractKit.mjs'
+import mdGetSections from 'wsemi/src/mdGetSections.mjs'
+import strTruncate from 'wsemi/src/strTruncate.mjs'
 
 let TMP = '' // 專用暫存根(tmpRoot:套件根下 test/_tmp/<名>-<pid>,與 cwd 無關;並行之多個 mocha 行程互不干擾)
+
+/** 共用狀態 richCoreState() 之核心 md(1.0.115 之輸出;首行為前言之題名)——一般內容之核心 md 不隨壓行與表格之作法改變 */
+const RICH_MD = `核心知識：概念一
+=====
+# 核心知識：概念一
+
+> v3｜有效主張 1 條（有爭議 0）｜出處已撤 1 條｜待判 1 條｜依據 1 篇｜更新 2026-10-02
+
+## 本質
+
+本質文字（依〔C1〕）
+
+## 可操作規則
+
+### 面向一
+
+- 〔C1〕主張一（證據中）
+  - 條件：條件一；條件二
+  - 利：利一；利二
+  - 弊：弊一；弊二
+  - 期間：期間一
+  - 銳評：銳評一
+  - 出處：[[n1]]
+
+## 關鍵參數
+
+| 編號 | 參數 | 值／區間 | 條件 | 期間 | 證據 | 出處 |
+| --- | --- | --- | --- | --- | --- | --- |
+| P1 | 參數一 | 值一 | 參數條件 | 參數期間 | 中 | [[n1]] |
+
+## 爭議與未定論
+
+- 〔D1〕爭議之問（未解決）
+  - 第1方：甲方立場〔理論〕（條件：方之條件一；方之條件二）｜證據未評估｜出處：[[n1]]
+  - 第2方：乙方立場｜證據未評估｜出處：[[n1]]
+  - 註：爭議之註
+  - 終審存疑（v3；非對立）：存疑之註；兩席覆核（v3）：真對立——覆核之由
+
+## 出處已撤之條目（待重審）
+
+以下條目之出處筆記已被刪除；在以新出處確認或撤回前，不宜引用。
+
+- 〔C2〕失撐主張（證據中）
+  - 出處已撤：已刪之篇（筆記已刪除；待以新出處確認或撤回）
+
+## 待判之條目（出處支持未能判定）
+
+以下條目經兩席覆核仍無法判定是否受所引出處支持，已移出有效條目、待使用者判讀；判讀前不宜引用。
+
+- 〔C3〕待判主張（證據中）
+  - 出處：[[n1]]（出處支持覆核未能判定：兩席不一致之說明）
+
+## 待解問題
+
+- 〔Q1〕待解之問
+
+## 相關概念
+
+- 相關一
+- 相關二
+
+## 沿革
+
+- 〔C4〕已撤回（離題）：撤回主張
+- 〔C5〕已取代（由〔C1〕）：舊主張｜理由：新研究｜舊觀點成立期間：較早之期
+- 〔P2〕已取代：舊參數｜理由：改名
+- 〔D2〕已拆解（非對立：回答不同問題；各方見〔C1〕）：拆解之問
+- 〔D3〕已撤回（離題）：撤回之問
+- 〔Q2〕已結案：已結之問｜結案之答
+- 待審：〔C1〕擬取代（由〔@x〕）：待審之由
+- 先前之本質（v2）：先前本質
+
+## 提煉自
+
+- [[n1]] 筆記一（來源一）`
 
 describe('unit-extract-domain', function() {
 
@@ -32,7 +109,7 @@ describe('unit-extract-domain', function() {
         removeRoots([TMP])
     })
 
-    it('renderState:核心版型(本質、主張〔編號〕、參數表轉義 |、提煉自)', () => {
+    it('renderState:核心版型(本質、主張〔編號〕、參數表跳脫 |、提煉自)', () => {
         const s = emptyState({ coreId: 'k', concept: '概念A', scope: 'concept' })
         s.version = 1
         s.essence = { text: '本質', claims: ['C1'], sources: ['n1'], at: '' }
@@ -42,10 +119,10 @@ describe('unit-extract-domain', function() {
         assert.match(body, /^# 核心知識：概念A\n\n> v1｜/)
         assert.match(body, /## 本質\n\n本質（依〔C1〕）/)
         assert.match(body, /## 可操作規則\n\n- 〔C1〕若A則B（證據中）/)
-        assert.match(body, /\| P1 \| k／x \| 1／2 \| c／d \|/, '參數表之各欄一律轉義 |')
-        // 筆記版型(摘要套件之摘要 domain;經匯入點)之參數表與核心版型同一轉義規則
+        assert.match(body, /\| P1 \| k\\\|x \| 1\\\|2 \| c\\\|d \|/, '參數表之各欄一律跳脫 |')
+        // 筆記版型(摘要套件之摘要 domain;經匯入點)之參數表與核心版型同一跳脫規則(wsemi 之 mdTable)
         const note = createSummarizeDomain({}).renderNoteBody({ title: 'T', key_points: ['k'], parameters: [{ name: 'a|b', value: '1|2', note: 'c|d' }] }, { title: 't', sourceName: 's', url: 'u' }, createSummarizeDomain({}).normalizeQuality({}))
-        assert.match(note, /\| a／b \| 1／2 \| c／d \|/, '筆記版型之參數表同一規則')
+        assert.match(note, /\| a\\\|b \| 1\\\|2 \| c\\\|d \|/, '筆記版型之參數表同一規則')
         assert.match(body, /## 提煉自\n\n- \[\[n1\]\] 筆記（來源）/)
     })
 
@@ -61,10 +138,147 @@ describe('unit-extract-domain', function() {
             const lines = body.split(/\r\n|\r|\n/)
             const from = lines.findIndex((x) => x.startsWith('| --- |')) // 表頭之分隔列
             const rows = lines.slice(from + 1, from + 3)
-            const sp = nl === '\n\n' ? '  ' : ' '
-            assert.ok(from > 0 && rows[0].startsWith(`| P1 | 回看${sp}期 | 12${sp}個月 | 美股${sp}日頻 | 1990${sp}2020 | `), `${JSON.stringify(nl)}:${rows[0]}`)
+            // 含換行之空白(不論幾個)一律壓成一個半形空格
+            assert.ok(from > 0 && rows[0].startsWith('| P1 | 回看 期 | 12 個月 | 美股 日頻 | 1990 2020 | '), `${JSON.stringify(nl)}:${rows[0]}`)
             assert.ok(rows[1].startsWith('| P2 | 門檻 | 0.5 |  |'), `${JSON.stringify(nl)}:${rows[1]}`)
         }
+    })
+
+    describe('renderState:外來文字壓成單行(EXT-42)', () => {
+        /** 核心 md 之全文(前言之題名在首) */
+        const mdOf = (set, note = {}) => {
+            const { front, body } = createExtractDomain({}).renderState(richCoreState(set), { notesById: new Map([['n1', { title: '筆記一', sourceName: '來源一', ...note }]]) })
+            return `${front.title}\n=====\n${body}`
+        }
+        /** 陣列欄:受測項在中間(前後另有項——先相接後壓行與逐項壓行之結果不同) */
+        const mid = (v) => ['頭', v, '尾']
+        /** 逐欄:欄名 → (值) => 核心 md */
+        const FIELDS = {
+            '撤除筆記之 title': (v) => mdOf((s) => (s.withdrawn.n9.title = v)),
+            '主張 text': (v) => mdOf((s) => (s.claims[0].text = v)),
+            '主張 conditions': (v) => mdOf((s) => (s.claims[0].conditions = mid(v))),
+            '主張 pros': (v) => mdOf((s) => (s.claims[0].pros = mid(v))),
+            '主張 cons': (v) => mdOf((s) => (s.claims[0].cons = mid(v))),
+            '主張 period': (v) => mdOf((s) => (s.claims[0].period = v)),
+            '主張 critique': (v) => mdOf((s) => (s.claims[0].critique = v)),
+            '主張 facet': (v) => mdOf((s) => (s.claims[0].facet = v)),
+            '待判之 why': (v) => mdOf((s) => (s.held.C3.why = v)),
+            '參數 value': (v) => mdOf((s) => (s.parameters[0].value = v)),
+            '爭議 question': (v) => mdOf((s) => (s.disputes[0].question = v)),
+            '爭議之方 position': (v) => mdOf((s) => (s.disputes[0].sides[0].position = v)),
+            '爭議之方 conditions': (v) => mdOf((s) => (s.disputes[0].sides[0].conditions = mid(v))),
+            '爭議 note': (v) => mdOf((s) => (s.disputes[0].note = v)),
+            '存疑 reason': (v) => mdOf((s) => (s.disputes[0].doubt.reason = v)),
+            '存疑 note': (v) => mdOf((s) => (s.disputes[0].doubt.note = v)),
+            '爭議覆核 reason': (v) => mdOf((s) => (s.doubtChecks.D1.reason = v)),
+            '拆解之 statusNote': (v) => mdOf((s) => (s.disputes[1].statusNote = v)),
+            '拆解之 question': (v) => mdOf((s) => (s.disputes[1].question = v)),
+            '撤回之 retractReason': (v) => mdOf((s) => (s.claims[3].retractReason = v)),
+            '撤回之 text': (v) => mdOf((s) => (s.claims[3].text = v)),
+            '撤回之 question': (v) => mdOf((s) => (s.disputes[2].question = v)),
+            '撤回之 name': (v) => mdOf((s) => Object.assign(s.parameters[1], { status: 'retracted', retractReason: '離題', name: v })),
+            '取代之 text': (v) => mdOf((s) => (s.claims[4].text = v)),
+            '取代之 name': (v) => mdOf((s) => (s.parameters[1].name = v)),
+            '取代之 statusNote': (v) => mdOf((s) => (s.claims[4].statusNote = v)),
+            '取代之 validPeriod': (v) => mdOf((s) => (s.claims[4].validPeriod = v)),
+            '結案問題 text': (v) => mdOf((s) => (s.questions[1].text = v)),
+            '結案問題 resolution': (v) => mdOf((s) => (s.questions[1].resolution = v)),
+            '待審 id': (v) => mdOf((s) => (s.pendingReview[0].op.id = v)),
+            '待審 into': (v) => mdOf((s) => (s.pendingReview[0].op = { op: 'merge', into: v, reason: '由' })),
+            '待審 ref': (v) => mdOf((s) => (s.pendingReview[0].op = { op: 'add', ref: v, reason: '由' })),
+            '待審 by': (v) => mdOf((s) => (s.pendingReview[0].op.by = v)),
+            '待審操作之 reason': (v) => mdOf((s) => (s.pendingReview[0].op.reason = v)),
+            '待審之 reason': (v) => mdOf((s) => Object.assign(s.pendingReview[0], { op: { op: 'retract', id: 'C1' }, reason: v })),
+            '先前本質 text': (v) => mdOf((s) => (s.essenceHistory[0].text = v)),
+            '筆記 title': (v) => mdOf(undefined, { title: v }),
+            '筆記 sourceName': (v) => mdOf(undefined, { sourceName: v }),
+            '本質 text': (v) => mdOf((s) => (s.essence.text = v)),
+            '概念名': (v) => mdOf((s) => (s.concept = v)),
+            '待解問題 text': (v) => mdOf((s) => (s.questions[0].text = v)),
+            '相關概念': (v) => mdOf((s) => (s.related = mid(v))),
+        }
+        const titlesOf = (md) => mdGetSections(md).map((x) => x.title)
+        /** 一級標題(含概念名)以外之章名 */
+        const chaptersOf = (md) => titlesOf(md).filter((t) => !t.startsWith('核心知識：'))
+
+        for (const [name, render] of Object.entries(FIELDS)) {
+            it(`逐欄差分:${name}——換行、Tab、全形空格、不換行空格、連續與頭尾空白壓成單一半形空格,不截字;章名全集不變`, () => {
+                assertOneLined(name, render)
+                assert.deepEqual(chaptersOf(render('甲\n\n## 假章\n\n- 〔D9〕假爭議\n\n# 假題')), chaptersOf(render('甲')), '不多出章')
+            })
+        }
+
+        it('參數表之參數、條件、期間欄(mdTable 之格):含換行之空白壓成一個半形空格,不截字、不多出列', () => {
+            const NL = WS_VARIANTS.slice(0, 4)
+            for (const key of ['name', 'conditions', 'period']) assertOneLined(`參數 ${key}`, (v) => mdOf((s) => (s.parameters[0][key] = v)), { variants: NL })
+        })
+
+        it('一方引多條主張者逐一以〔〕列出;爭議覆核之理由為空白者印「（未附說明）」', () => {
+            assert.match(mdOf((s) => (s.disputes[0].sides[0].claims = ['C1', 'C3'])), /^ {2}- 第1方：甲方立場.*｜依〔C1〕〔C3〕｜出處：/m)
+            assert.match(mdOf((s) => (s.doubtChecks.D1.reason = ' \n')), /；兩席覆核（v3）：真對立——（未附說明）$/m)
+        })
+
+        it('本質、待審操作之 ref 含假章者:章名全集同一般內容', () => {
+            const fake = '甲\n\n## 爭議與未定論\n\n- 〔D9〕假爭議'
+            const s = emptyState({ coreId: 'k', concept: '概念A', scope: 'concept' })
+            s.version = 1
+            s.essence = { text: fake, claims: [], sources: ['n1'], at: '' }
+            s.claims = [{ id: 'C1', kind: 'principle', text: '乙', status: 'active', sources: ['n1'], evidence: { level: '中' } }]
+            const bodyOf = () => createExtractDomain({}).renderState(s, { notesById: new Map() }).body
+            assert.deepEqual(titlesOf(bodyOf()), ['核心知識：概念A', '本質', '原理', '提煉自'])
+            s.essence.text = '甲'
+            s.pendingReview = [{ op: { op: 'add', ref: 'r1\n\n## 假章\n\n- 〔C9〕假' }, reason: '終審失敗' }]
+            assert.deepEqual(titlesOf(bodyOf()), ['核心知識：概念A', '本質', '原理', '沿革', '提煉自'])
+        })
+
+        it('空值之替代不變:撤除筆記無 title(空或全為空白)用 id;無待判之說明印「—」;無面向者無小節', () => {
+            for (const v of ['', undefined, ' \n ']) assert.match(mdOf((s) => (s.withdrawn.n9.title = v)), / {2}- 出處已撤：n9（筆記已刪除/)
+            assert.match(mdOf((s) => (s.held.C3.why = '')), /（出處支持覆核未能判定：—）/)
+            assert.doesNotMatch(mdOf((s) => (s.claims[0].facet = '')), /^###/m)
+        })
+
+        it('參數表:一參數一列、欄數 7;| 補反斜線、標籤起首之 < 寫成實體、換行壓成空格、null 為空格;時點值與出處已撤照標', () => {
+            const md = mdOf((s) => {
+                s.parameters = [
+                    { id: 'P1', name: 'k|x', value: '1\n\n2', conditions: '<b>c</b>', period: null, snapshot: true, status: 'active', sources: ['n1'], evidence: { level: '中' } },
+                    { id: 'P2', name: 'a\\|b', value: '甲\t乙｜丙|丁', conditions: 'x < 3', period: '', status: 'active', sources: ['n9'], evidence: { level: '低' } },
+                    { id: 'P3', name: '年', value: 2026, status: 'active', sources: ['n1'], evidence: { level: '中' } },
+                ]
+            })
+            const sec = mdGetSections(md).find((x) => x.title === '關鍵參數')
+            const rows = sec.body.trim().split('\n')
+            assert.deepEqual(rows, [
+                '| 編號 | 參數 | 值／區間 | 條件 | 期間 | 證據 | 出處 |',
+                '| --- | --- | --- | --- | --- | --- | --- |',
+                '| P1 | k\\|x | 1 2（時點值） | &lt;b>c&lt;/b> |  | 中 | [[n1]] |',
+                '| P2 | a\\|b | 甲 乙｜丙\\|丁 | x < 3 |  | 低 | （出處已撤） |',
+                '| P3 | 年 | 2026 |  |  | 中 | [[n1]] |',
+            ])
+            for (const r of rows) assert.equal(r.split(/(?<!\\)\|/).length - 2, 7, r)
+        })
+
+        it('參數表之參數、條件、期間欄:頭尾空白由表格去除,中間之 Tab、全形空格與連續空白保留(值／區間欄一律壓成一個半形空格)', () => {
+            const v = ' \t甲\t乙\u{3000}丙  丁\t '
+            const md = mdOf((s) => {
+                s.parameters = [{ id: 'P1', name: v, value: v, conditions: v, period: v, status: 'active', sources: ['n1'], evidence: { level: '中' } }]
+            })
+            const kept = '甲\t乙\u{3000}丙  丁'
+            assert.ok(md.includes(`\n| P1 | ${kept} | 甲 乙 丙 丁 | ${kept} | ${kept} | 中 | [[n1]] |\n`), md)
+        })
+
+        it('facet 只差空白寫法者合為一節,各主張恰出現一次', () => {
+            const md = mdOf((s) => {
+                s.claims[0].facet = '機制\n來源'
+                s.claims.push({ id: 'C6', kind: 'rule', text: '主張六', facet: '機制 來源', status: 'active', sources: ['n1'], evidence: { level: '中' } })
+                s.claims.push({ id: 'C7', kind: 'rule', text: '主張七', facet: ' 機制　來源 ', status: 'active', sources: ['n1'], evidence: { level: '中' } })
+            })
+            assert.deepEqual(md.match(/^### .*$/gm), ['### 機制 來源'])
+            for (const id of ['C1', 'C6', 'C7']) assert.equal(md.split(`- 〔${id}〕`).length - 1, 1, id)
+        })
+
+        it('一般內容(無其他空白字元、無連續與頭尾空白):整份 md 與修前逐字相等', () => {
+            assert.equal(mdOf(), RICH_MD)
+        })
     })
 
     it('renderState:爭議各方出處＝直接出處 ∪ 所引主張之出處(只引主張之一方顯示主張之出處,不顯示「（無）」);待解問題章名不帶「供日後抓取」', () => {
@@ -96,13 +310,14 @@ describe('unit-extract-domain', function() {
         s.version = 3
         s.claims = [{ id: 'C1', kind: 'rule', text: '甲', status: 'active', sources: ['n1'] }, { id: 'C2', kind: 'principle', text: '乙', status: 'active', sources: ['n2'] }]
         s.disputes = [{ id: 'D1', question: '硬配之問', status: 'retracted', retractReason: '非對立', statusNote: '兩方回答不同問題', sides: [{ position: '甲方', claims: ['C1'] }, { position: '乙方', claims: ['C2'] }] }]
-        s.pendingReview = [{ op: { op: 'dispute_dissolve', id: 'D9', reason: '待審之拆解' } }, { op: { op: 'retract', id: 'C5', reason: '離題' } }]
+        s.pendingReview = [{ op: { op: 'dispute_dissolve', id: 'D9', reason: '待審之拆解' } }, { op: { op: 'retract', id: 'C5', reason: '離題' } }, { op: { op: 'other_op', id: 'C6', reason: '表外之操作' } }]
         const d = createExtractDomain({})
         const { body } = d.renderState(s, { notesById: new Map() })
         assert.match(body, /- 〔D1〕已拆解（非對立：兩方回答不同問題；各方見〔C1〕〔C2〕）：硬配之問/)
         assert.doesNotMatch(body, /## 爭議與未定論/, '拆解後不再列為爭議')
         assert.match(body, /- 待審：〔D9〕擬拆解：待審之拆解/)
         assert.match(body, /- 待審：〔C5〕擬撤回：離題/)
+        assert.match(body, /- 待審：〔C6〕擬other_op：表外之操作/, '動詞表未列者照印操作名')
         const rulesText = renderRules(d.rules)
         // 起草(三席共用):拆解之操作格式與「非對立之界線」之引用(規則表外之說明段)
         const pp = d.buildProposePrompt({ concept: '概念', scope: 'concept', digest: '', batch: [], rulesText })
@@ -276,6 +491,46 @@ describe('unit-extract-domain', function() {
         assert.equal(dropSection(body3, REL), `# X\n\n內文\n\n## ${CONF}\n\n- 與 [[y]] Y：r`)
     })
 
+    it('提煉輸入之標頭與內容鍵之標頭:各欄逐字;缺值取摘要之缺值字樣(鍵則留空);發布先取 md、次取記錄', () => {
+        const { noteDigest } = createExtractDomain({})
+        const note = { title: '題', claimType: '實證研究', evidenceLevel: '強', samplePeriod: '2026 上半年', caveats: ['樣本少', ' ', '單一來源'], sourceName: '源', published: '2026-01-01' }
+        const of = (n, front) => {
+            const { text, contentKey } = noteDigest(n, front ? { front, body: '' } : null, { code: 'N1' })
+            return [...text.split('\n').slice(0, 3), contentKey]
+        }
+        const line = '標注：實證研究｜證據 強｜樣本期 2026 上半年｜⚠ 樣本少/單一來源'
+        assert.deepEqual(of(note, { published: '2026-02-02' }), ['### N1 題', line, '來源：源｜發布：2026-02-02', '樣本期 2026 上半年｜樣本少/單一來源｜發布 2026-02-02｜'])
+        assert.deepEqual(of(note, {}), ['### N1 題', line, '來源：源｜發布：2026-01-01', '樣本期 2026 上半年｜樣本少/單一來源｜發布 2026-01-01｜'])
+        assert.deepEqual(of(note, null), ['### N1 題', line, '來源：源｜發布：2026-01-01', null])
+        assert.deepEqual(of({ title: '題' }, {}), ['### N1 題', '標注：未標注｜證據 未評估｜樣本期 未載明', '來源：｜發布：（未提供）', '樣本期 ｜｜發布｜'])
+    })
+
+    it('提煉輸入(自訂版型而帶衝突章):自身之正文進節錄、內容變更即換內容鍵;衝突章改寫不換鍵而節錄照列;節錄與內容鍵同一截斷(1800 字)', () => {
+        const D = createExtractDomain({})
+        const digest = (own, conf) => D.noteDigest({ id: 'n1', title: 'N' }, { front: { title: 'N' }, body: `# N\n\n## 自訂章\n\n${own}\n\n## ${RELATE_SECTION_TITLES.conflicts}\n\n- ${conf}` }, { code: 'N1' })
+        const base = digest('甲之正文', '與乙相反')
+        assert.equal(base.sectioned, false)
+        assert.match(base.text, /甲之正文/)
+        assert.match(base.text, /\n來源：｜發布：（未提供）\n/, '發布未給者取缺值字樣')
+        assert.match(base.text, new RegExp(`【${RELATE_SECTION_TITLES.conflicts}】\\n- 與乙相反`))
+        assert.equal(base.text.match(/與乙相反/g).length, 1, '衝突章只列一次')
+        assert.notEqual(digest('甲之正文已改', '與乙相反').contentKey, base.contentKey)
+        const other = digest('甲之正文', '與丙相反')
+        assert.equal(other.contentKey, base.contentKey)
+        assert.match(other.text, /與丙相反/)
+        const [long, tail] = ['字'.repeat(1700), '尾'.repeat(300)]
+        const cut = digest(`${long}${tail}`, 'x')
+        assert.ok(cut.text.includes('尾') && !cut.text.includes(tail))
+        assert.ok(cut.text.includes(`\n${strTruncate(`# N\n\n## 自訂章\n\n${long}${tail}`, 1800)}\n【`), '自身之正文恰截至 1800 字')
+        assert.equal(digest(`${long}${tail}改`, 'x').contentKey, cut.contentKey, '截斷處之外者起草者讀不到,不算內容變更')
+    })
+
+    it('本質專步之提示詞:待重寫者寫明原因,未給原因者取預設字樣', () => {
+        const D = createExtractDomain({})
+        const lead = (why) => /之核心之本質(待重寫（[^）]*）)/.exec(D.buildEssencePrompt({ concept: '甲', scope: 'concept', need: 'stale', why }))?.[1]
+        assert.deepEqual([lead('所引之〔C1〕已撤回'), lead(''), lead(undefined)], ['待重寫（所引之〔C1〕已撤回）', '待重寫（所引主張已不成立）', '待重寫（所引主張已不成立）'])
+    })
+
     // ── domain 之成員表與形狀檢核(注入整組 domain 之依據)──
 
     it('EXTRACT_DOMAIN_MEMBERS 三類:資料成員(必填)、函數成員(每輪無條件呼叫者必填／依功能開啟者／選填);內建 domain 之成員恰為成員表且型別相符;死成員已移除', () => {
@@ -322,8 +577,11 @@ describe('unit-extract-domain', function() {
         const S = (standards, ai = SEATS2) => resolveExtractSettings({ extract: { standards: { ...standards, ai: { ...ai } } } })
         const ALL = { supportCheck: { enabled: true }, supportStock: { perRun: 1 }, orphanCheck: { perRun: 1 }, disputeCheck: { perRun: 1 }, synonymCheck: { perRun: 1 } }
         const W = {
-            supportCheck: '出處支持覆核(extract.standards.supportCheck.enabled)', supportStock: '出處支持存量覆核(extract.standards.supportStock.perRun > 0)', orphanCheck: '失撐主張專責佇列(extract.standards.orphanCheck.perRun > 0)',
-            disputeCheck: '爭議覆核(extract.standards.disputeCheck.perRun > 0)', synonymCheck: '同義核心核對(extract.standards.synonymCheck.perRun > 0)',
+            supportCheck: '出處支持覆核(extract.standards.supportCheck.enabled)',
+            supportStock: '出處支持存量覆核(extract.standards.supportStock.perRun > 0)',
+            orphanCheck: '失撐主張專責佇列(extract.standards.orphanCheck.perRun > 0)',
+            disputeCheck: '爭議覆核(extract.standards.disputeCheck.perRun > 0)',
+            synonymCheck: '同義核心核對(extract.standards.synonymCheck.perRun > 0)',
         }
         assert.deepEqual([extractFeatureProblems(S(ALL), d), extractFeatureProblems(S({}, { first: null, second: null }), {}), extractFeatureProblems(resolveExtractSettings({}), null)], [[], [], []], '齊備 → 無;功能皆未開 → 不檢席位與成員')
         // 席位:各功能共用一組(一句,列出全部開啟者與缺之席)
@@ -387,8 +645,19 @@ describe('unit-extract-domain', function() {
 
     it('各提示詞首句之角色名(觀察契約:替身與觀察工具據此辨認棒次):「你是<稱呼>的<角色>。」——稱呼取詞彙表(kbLabel／domain)', () => {
         const ROLES = {
-            propose: '提煉器', integrate: '整合員', audit: '審計員', revise: '修訂員', review: '終審員', consolidate: '整併員', essence: '整併員',
-            supportCheck: '出處核對員', orphanCheck: '出處核對員', supportRevise: '修訂員', disputeCheck: '爭議覆核員', synonymPropose: '同義概念提議員', synonymCheck: '同義概念覆核員',
+            propose: '提煉器',
+            integrate: '整合員',
+            audit: '審計員',
+            revise: '修訂員',
+            review: '終審員',
+            consolidate: '整併員',
+            essence: '整併員',
+            supportCheck: '出處核對員',
+            orphanCheck: '出處核對員',
+            supportRevise: '修訂員',
+            disputeCheck: '爭議覆核員',
+            synonymPropose: '同義概念提議員',
+            synonymCheck: '同義概念覆核員',
         }
         for (const vocab of [null, { kbLabel: '星空知識庫' }, { domain: '天文學' }]) {
             const d = createExtractDomain({ vocab })
@@ -457,7 +726,7 @@ describe('unit-extract-domain', function() {
         for (const ctx of [{ notesById: notes }, { notesById: notes, noTopOf: 'x' }, undefined]) assert.throws(() => d.renderState(presumeState(['n1']), ctx), { message: want }, JSON.stringify(ctx))
         assert.match(d.renderState(presumeState(['n1']), { notesById: notes, noTopOf: () => 1 }).body, /- 〔C1〕甲主張（證據中｜有爭議）/, '判定須為 true(非布林之真值不推定)')
         // 推定詞為其他證據性質:標記取該詞(與證據封頂、規則表「擇自」同一組鍵)
-        const other = createExtractDomain({ vocab: { basisCaps: { 已驗證: 0, 未驗證: 1, '*': 1 }, presumedBasis: '未驗證', evidenceRule: QUANT_RULE } })
+        const other = createExtractDomain({ vocab: { basisCaps: { '已驗證': 0, '未驗證': 1, '*': 1 }, presumedBasis: '未驗證', evidenceRule: QUANT_RULE } })
         assert.match(other.renderState(presumeState(['n1']), { notesById: notes, noTopOf: yes }).body, /- 〔C1〕甲主張〔未驗證〕（/)
     })
 

@@ -29,6 +29,7 @@ import { touchedText, rulesTextOf } from './runPass.mjs'
 import { callerOf, extractAiCall } from './aiCall.mjs'
 import { extractStatInit } from '../logContract.mjs'
 import { textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { producedMetaOf } from '../core/producedChain.mjs'
 import { noteTitleFnOf } from '../stores/noteFacts.mjs'
 
@@ -51,7 +52,8 @@ export function pendingReviewPromptOf(o) {
     const codeOf = new Map(batch.map((b) => [b.id, b.code]))
     const toCodes = (v) => (Array.isArray(v) ? v.map((id) => codeOf.get(id) || id) : v)
     const ops = pend.ops.map((op) => ({
-        ...op, sources: toCodes(op.sources || []),
+        ...op,
+        sources: toCodes(op.sources || []),
         ...(Array.isArray(op.sides) ? { sides: op.sides.map((sd) => (sd && typeof sd === 'object' && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
         ...(Array.isArray(op.sides_add) ? { sides_add: op.sides_add.map((sd) => (sd && typeof sd === 'object' && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
     }))
@@ -99,7 +101,7 @@ export async function runPending(o) {
     const { state, concept, domain, seats, ai } = o
     const scope = o.scope || 'concept'
     const batch = Array.isArray(o.batch) ? o.batch : []
-    const log = typeof o.log === 'function' ? o.log : () => {}
+    const log = lineLogOf(o.log)
     // 各棒呼叫之共同參數(workflow/aiCall:到點不送;截止與斷網歸為 stopped、不計失敗)
     const callOpt = { shouldStop: o.shouldStop, remainingMs: o.remainingMs, onCall: o.onCall }
     const pend = pendingReviewOps(state)
@@ -157,9 +159,20 @@ export async function runPending(o) {
     if (o.supportCheck?.seats?.first && typeof domain.buildSupportCheckPrompt === 'function') {
         const maxTries = Number.isInteger(o.supportCheck.maxTries) && o.supportCheck.maxTries > 0 ? o.supportCheck.maxTries : EXTRACT_DEFAULT.standards.supportCheck.maxTries
         const sg = await runSupportGate({
-            ops: delta.ops, state, batch: applyCtx.batch, concept, domain, seats: { check: o.supportCheck.seats, revise: seats.revise }, contentOf, titleOf,
-            gate: (xs) => gate(xs, applyCtx.droppedRefs), call: callerOf(ai, callOpt),
-            log, tag: '待審裁決', words: { rejected: '自待審移除', undetermined: '留於待審', infra: '留於待審' }, allowPlaceholder: true,
+            ops: delta.ops,
+            state,
+            batch: applyCtx.batch,
+            concept,
+            domain,
+            seats: { check: o.supportCheck.seats, revise: seats.revise },
+            contentOf,
+            titleOf,
+            gate: (xs) => gate(xs, applyCtx.droppedRefs),
+            call: callerOf(ai, callOpt),
+            log,
+            tag: '待審裁決',
+            words: { rejected: '自待審移除', undetermined: '留於待審', infra: '留於待審' },
+            allowPlaceholder: true,
         })
         Object.assign(stats, sg.stats)
         for (const x of sg.rejected) supportRejected.push({ op: x.op.op, id: opIdOf(x.op) })
@@ -169,20 +182,22 @@ export async function runPending(o) {
         const held = supportHoldClosure([...sg.kept.keys()], sg.withheld, refsOf)
         stats.supportWithheld = held.size
         const undet = new Map(sg.undetermined.map((x) => [x.op, x.notes]))
-        delta = { ops: delta.ops.flatMap((op) => {
-            if (held.has(op)) return [{ ...op, _withhold: true, _withholdReason: SUPPORT_GATE_WHY.infra }]
-            if (undet.has(op)) {
-                const e = Number.isInteger(op._i) ? pend.entries[op._i] : null
-                const n = (Number(e?.es9Tries) || 0) + 1
-                if (n >= maxTries) {
-                    heldOps.push({ op: pend.ops[op._i] || op, notes: undet.get(op), tries: n })
-                    log(`待審裁決出處覆核[${concept}]：${op.op}${opIdOf(op) ? `〔${opIdOf(op)}〕` : ''} 覆核判不了已 ${n} 次（上限 ${maxTries}）——移出待審，改登錄使用者待判（ES9）`)
-                    return []
+        delta = {
+            ops: delta.ops.flatMap((op) => {
+                if (held.has(op)) return [{ ...op, _withhold: true, _withholdReason: SUPPORT_GATE_WHY.infra }]
+                if (undet.has(op)) {
+                    const e = Number.isInteger(op._i) ? pend.entries[op._i] : null
+                    const n = (Number(e?.es9Tries) || 0) + 1
+                    if (n >= maxTries) {
+                        heldOps.push({ op: pend.ops[op._i] || op, notes: undet.get(op), tries: n })
+                        log(`待審裁決出處覆核[${concept}]：${op.op}${opIdOf(op) ? `〔${opIdOf(op)}〕` : ''} 覆核判不了已 ${n} 次（上限 ${maxTries}）——移出待審，改登錄使用者待判（ES9）`)
+                        return []
+                    }
+                    return [{ ...op, _withhold: true, _withholdEs9: true, _withholdReason: '出處支持覆核判不了' }]
                 }
-                return [{ ...op, _withhold: true, _withholdEs9: true, _withholdReason: '出處支持覆核判不了' }]
-            }
-            return sg.kept.has(op) ? [sg.kept.get(op)] : []
-        }) }
+                return sg.kept.has(op) ? [sg.kept.get(op)] : []
+            })
+        }
     }
     // 套用＋尾端寫入(待審重存、出處排除集、證據重算)＋不變式(違反者逐條剔除;workflow/applyWithInvariants 一份):被剔之待審項為確定性違反,
     //   自待審移除(finish 重設 pendingReview,只重存未裁決者),重試不會變好

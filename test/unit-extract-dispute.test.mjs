@@ -10,7 +10,7 @@ import { findItem, dissolveSidesOf, checkInvariants } from '../src/stores/coreSt
 import { ES14, ES14_OBJECT, disputeDueOf, disputeItemsOf, doubtCheckedOf, disputeHashOf, disputeHoldSetsOf, disputeHeldIdsOf, disputeProgressOf, checkDisputeVerdictOf, seatDisputeVotesOf, dissolveOpOf, runDisputeCheck } from '../src/standards/disputeCheck.mjs'
 import { runDisputePass } from '../src/workflow/disputePass.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
-import { seedCore, ANN, panelAi } from './tools/extractKit.mjs'
+import { seedCore, ANN, panelAi, assertCutAtChar } from './tools/extractKit.mjs'
 
 const AT = '2026-10-01T20:00:00+08:00'
 const NOW = Date.parse('2026-10-10T20:00:00+08:00')
@@ -115,12 +115,14 @@ describe('unit-extract-dispute', function() {
 
     it('seatDisputeVotesOf:以編號對應、限本席所見;同編號矛盾(含 unsure 對明確票)→ 缺票;同類別之重複保留首票', () => {
         const sides = new Map([[1, 2], [2, 2], [3, 2]])
-        const m = seatDisputeVotesOf({ checks: [
-            { index: 1, verdict: 'opposed' }, { index: 1, verdict: 'not-opposed', reason: '回答不同問題之說明文字' },
-            { index: 2, verdict: 'unsure' }, { index: 2, verdict: 'same-study', reason: '同一篇之利與弊之正反說明' },
-            { index: 3, verdict: 'not-opposed', reason: '回答不同問題之說明文字' }, { index: 3, verdict: 'same-study', reason: '同一篇之利與弊之正反說明' },
-            { index: 9, verdict: 'opposed' },
-        ] }, sides)
+        const m = seatDisputeVotesOf({
+            checks: [
+                { index: 1, verdict: 'opposed' }, { index: 1, verdict: 'not-opposed', reason: '回答不同問題之說明文字' },
+                { index: 2, verdict: 'unsure' }, { index: 2, verdict: 'same-study', reason: '同一篇之利與弊之正反說明' },
+                { index: 3, verdict: 'not-opposed', reason: '回答不同問題之說明文字' }, { index: 3, verdict: 'same-study', reason: '同一篇之利與弊之正反說明' },
+                { index: 9, verdict: 'opposed' },
+            ]
+        }, sides)
         assert.deepEqual([m.get(1), m.get(2), m.get(3)?.verdict, m.has(9)], [null, null, 'not-opposed', false])
     })
 
@@ -204,6 +206,56 @@ describe('unit-extract-dispute', function() {
         assert.deepEqual([r7.ok, r7.decided, r7.retry, r7.stats.disputeRetry], [true, ['D1'], ['D2'], 1], '部分同一供應者 → 逐項重試')
     })
 
+    it('runDisputePass:真對立之結案紀錄逐欄(存疑之版號與次數、含與不含出處內容之雜湊、核心版號、時刻、席位、理由);待判之細節以裁決之字樣起首', async () => {
+        const s = bumped(doubted())
+        const noteKeyOf = (nid) => `${nid}:v1`
+        const go = (state, id, q, vote) => runDisputePass({ state, concept: '動量', ids: [id], domain, seats: PANEL, ai: fakeAi({ p1: { [q]: vote }, p2: { [q]: vote } }), contentOf: () => 'x', noteKeyOf, at: AT })
+        /** 覆核後 D2 之結案紀錄,連同依落盤後之狀態算出之應有紀錄 */
+        const recordOf = async (state) => {
+            const r = await go(state, 'D2', '價值因子是否失效', OPP)
+            assert.equal(r.ok, true, r.error)
+            const d = findItem(r.state, 'D2').item
+            return { rec: r.state.doubtChecks.D2, want: { v: ES14.v, verdict: 'opposed', doubtVersion: d.doubt.version, doubtCount: d.doubt.count || 1, hash: disputeHashOf(d, noteKeyOf), shape: disputeHashOf(d), version: r.state.version, at: AT, seats: 'p1|p2', reason: OPP.reason } }
+        }
+        const a = await recordOf(s)
+        assert.deepEqual(a.rec, a.want)
+        assert.deepEqual([a.rec.doubtCount, a.rec.version > 0, a.rec.hash === a.rec.shape], [1, true, false])
+        // 同一爭議再次被存疑:次數照記
+        const twice = JSON.parse(JSON.stringify(s))
+        findItem(twice, 'D2').item.doubt.count = 2
+        const b = await recordOf(twice)
+        assert.deepEqual([b.rec, b.rec.doubtCount], [b.want, 2])
+        assert.equal((await recordOf({ ...s, version: 0 })).rec.version, 0, '核心版號照狀態所載')
+        // 待判之細節
+        const held = await go(s, 'D1', '動量是否於台股有效', { ...NOT, annotations: [{ pros: ['出處未載'], cons: ['出處未載'] }, null] })
+        assert.match(held.held[0].detail, /^兩席判非對立（非對立），拆解欄位/)
+    })
+
+    it('截斷不切斷代理對(EXT-42):未過納入閘之說明(待判之細節)與兩席判真對立之理由(存疑結案之紀錄)皆 200 字', async () => {
+        const s = bumped(doubted())
+        const go = (vote) => runDisputePass({ state: s, concept: '動量', ids: ['D1'], domain, seats: PANEL, ai: fakeAi({ p1: { 動量是否於台股有效: vote }, p2: { 動量是否於台股有效: vote } }), contentOf: () => 'x', at: AT })
+        // 標注提及筆記(ES17)而未過閘:說明含該筆記連結之全文
+        await assertCutAtChar('未過納入閘之說明', async (v) => {
+            const r = await go({ ...NOT, annotations: [{ ...NOT.annotations[0], critique: `見 [[${v}]]` }, null] })
+            assert.deepEqual(r.held.map((h) => [h.id, h.why]), [['D1', 'dissolve-rejected']])
+            return /未過納入閘：([\s\S]*?)；first:/.exec(r.held[0].detail)[1]
+        }, 200)
+        await assertCutAtChar('兩席判真對立之理由', async (v) => {
+            const r = await go({ verdict: 'opposed', reason: v })
+            assert.deepEqual(r.decided, ['D1'])
+            return r.state.doubtChecks.D1.reason
+        }, 200)
+        // 日誌:判不了之各席票 200、存疑結案之理由 80
+        const lineOf = async (votes, re, o) => {
+            const lines = []
+            const by = Object.fromEntries(Object.entries(votes).map(([k, v]) => [k, { 動量是否於台股有效: v }]))
+            await runDisputePass({ state: s, concept: '動量', ids: ['D1'], domain, seats: PANEL, ai: fakeAi(by, [], o), contentOf: () => 'x', at: AT, log: (l) => lines.push(l) })
+            return re.exec(lines.find((l) => re.test(l)))[1]
+        }
+        await assertCutAtChar('判不了之日誌', (v) => lineOf({ p1: OPP, p2: NOT, p3: PANEL_UNSURE }, /待判（使用者）：([\s\S]*)$/, { provider: (stage) => (stage === 'p1' ? v : stage) }), 200)
+        await assertCutAtChar('存疑結案之日誌', (v) => lineOf({ p1: { ...OPP, reason: v }, p2: OPP }, /存疑結案（([\s\S]*)）$/), 80)
+    })
+
     it('runDisputePass:拆解欄位(AI 所寫之標注)含簡體 → 經操作守門只轉違規處為正體再落地(ES3;2026-10-05 審查 B-K1)', async () => {
         const s = bumped(doubted())
         const CN = { ...NOT, annotations: [{ critique: '只见于单一研究', pros: ['出處未載'], cons: ['出處未載'] }, null] }
@@ -238,7 +290,20 @@ describe('unit-extract-dispute', function() {
         let n = 0
         const ai = fakeAi({ p1: { 動量是否於台股有效: NOT, 價值因子是否失效: OPP }, p2: { 動量是否於台股有效: NOT, 價值因子是否失效: OPP } })
         // 第一頁兩席各一次呼叫後截止(shouldStop 於第三次呼叫前成立):每頁各自一頁(出處 50 字、上限 60 → 以 pageChars 不可自專步給,改以 contentOf 之字數撐過 SUPPORT_PAGE_CHARS)
-        const r = await runDisputePass({ state: s, concept: '動量', ids: ['D1', 'D2'], domain, seats: { first: PANEL.first, second: PANEL.second }, ai, contentOf: () => 'x'.repeat(40_000), at: AT, shouldStop: () => n >= 2, onCall: () => { n++ } })
+        const r = await runDisputePass({
+            state: s,
+            concept: '動量',
+            ids: ['D1', 'D2'],
+            domain,
+            seats: { first: PANEL.first, second: PANEL.second },
+            ai,
+            contentOf: () => 'x'.repeat(40_000),
+            at: AT,
+            shouldStop: () => n >= 2,
+            onCall: () => {
+                n++
+            }
+        })
         assert.deepEqual([r.ok, r.stopped, r.decided, r.undecided, r.stats.disputeChecked], [true, true, ['D1'], ['D2'], 1])
         const none = await runDisputePass({ state: s, concept: '動量', ids: ['D1'], domain, seats: PANEL, ai: fakeAi({}), contentOf: () => 'x', at: AT, shouldStop: () => true })
         assert.deepEqual([none.ok, none.stopped], [false, true])

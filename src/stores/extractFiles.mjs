@@ -63,24 +63,42 @@ export const EXTRACT_STATE_FILES = Object.freeze({
 /** 帳檔損壞之必看字樣(前綴;logContract 之 MUST_SEE 同值) */
 export const EXTRACT_LEDGER_CORRUPT_WORD = '提煉帳檔損壞'
 
+/** 各欄皆為字串或未給 */
+const textsOk = (o, keys) => keys.every((k) => o[k] === undefined || o[k] === null || typeof o[k] === 'string')
+
+/** 失敗帳一筆:逐項計數(noteTries、conflictTries、<專步>ItemTries)為 { [項]: 數值 }、其餘計數(tries、<專步>Tries)為數值、錯誤摘要與時刻為字串 */
+const attemptOk = (e) => isobj(e) && Object.entries(e).every(([k, v]) => {
+    if (v === undefined || v === null) return true
+    if (/^(?:note|conflict)Tries$|ItemTries$/.test(k)) return isobj(v) && Object.values(v).every(Number.isFinite)
+    if (/^tries$|Tries$/.test(k)) return Number.isFinite(v)
+    return /LastError$|^lastError$|At$/.test(k) ? typeof v === 'string' : true
+})
+
+/** 影響事件一筆(relationEventsOf 之產物):皆為字串之欄 */
+const IMPACT_EVENT_KEYS = ['kind', 'edgeId', 'from', 'to', 'type', 'oldType', 'reason']
+
+/** 重練意圖一筆:定位與消化所依之欄必備(缺 key 者清不到失敗帳而仍被當成已消化) */
+const regenOk = (e) => isobj(e) && ['key', 'concept'].every((k) => typeof e[k] === 'string' && e[k]) && ['concept', 'category'].includes(e.scope) &&
+    typeof e.done === 'boolean' && textsOk(e, ['file', 'stamp', 'by', 'at', 'doneAt'])
+
 /**
- * 各 JSON 帳之結構判準(shape:回 '' 為合格、否則回結構問題之說明)
+ * 各 JSON 帳之結構判準(shape:回 '' 為合格、否則回結構問題之說明);及於各讀取端實際使用之每一欄
  *
  * @type {Object}
  */
 export const EXTRACT_LEDGER_SHAPES = Object.freeze({
-    /** 失敗帳:{ [鍵]: 條目物件 } */
-    attempts: (d) => (isobj(d) && Object.values(d).every(isobj) ? '' : '結構應為 { [核心鍵或專步鍵]: 計數物件 }'),
+    /** 失敗帳:{ [鍵]: 條目物件(計數為數值、逐項計數為 { [項]: 數值 }、錯誤與時刻為字串) } */
+    attempts: (d) => (isobj(d) && Object.values(d).every(attemptOk) ? '' : '結構應為 { [核心鍵或專步鍵]: 計數物件 }'),
     /** 邊庫快照:{ v, at, edges:{ [邊 id]: 簽章 } } */
     edgeSeen: (d) => (isobj(d) && isobj(d.edges) && Object.values(d.edges).every((x) => typeof x === 'string') ? '' : '結構應為 { edges:{ [邊 id]: 簽章 } }'),
-    /** 影響之留待:{ [核心 id]: 事件陣列 } */
-    impactRetry: (d) => (isobj(d) && Object.values(d).every(isarr) ? '' : '結構應為 { [核心 id]: [事件] }'),
+    /** 影響之留待:{ [核心 id]: 事件陣列 };事件之各欄為字串 */
+    impactRetry: (d) => (isobj(d) && Object.values(d).every((xs) => isarr(xs) && xs.every((x) => isobj(x) && textsOk(x, IMPACT_EVENT_KEYS))) ? '' : '結構應為 { [核心 id]: [事件] }'),
     /** 重設基準之名單:{ ids:{ [筆記 id]: { at, by } } } */
     rebaseline: (d) => (isobj(d) && isobj(d.ids) && Object.values(d.ids).every(isobj) ? '' : '結構應為 { ids:{ [筆記 id]: { at, by } } }'),
-    /** 重練意圖:{ cores:{ [核心 id]: { key, scope, stamp, by, at, done } } } */
-    regen: (d) => (isobj(d) && isobj(d.cores) && Object.values(d.cores).every(isobj) ? '' : '結構應為 { cores:{ [核心 id]: 意圖 } }'),
-    /** 同義提議之紀錄(派生檔;壞即重提):{ v, namesHash, at, pairs:[…] } */
-    synonym: (d) => (isobj(d) && isarr(d.pairs) ? '' : '結構應為 { namesHash, pairs:[配對] }'),
+    /** 重練意圖:{ cores:{ [核心 id]: { key, scope, concept, file?, stamp, by, at, done } } };key、scope、concept、done 必備 */
+    regen: (d) => (isobj(d) && isobj(d.cores) && Object.values(d.cores).every(regenOk) ? '' : '結構應為 { cores:{ [核心 id]: 意圖 } }(意圖須有 key、scope、concept、done)'),
+    /** 同義提議之紀錄(派生檔;壞即重提):{ v, namesHash, at, pairs:[{ a, b, by? }] } */
+    synonym: (d) => (isobj(d) && isarr(d.pairs) && d.pairs.every((p) => isobj(p) && typeof p.a === 'string' && typeof p.b === 'string' && textsOk(p, ['by'])) ? '' : '結構應為 { namesHash, pairs:[配對] }'),
 })
 
 /**

@@ -16,7 +16,8 @@ import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { writeMd } from '../src/core/summarizePackage.mjs'
 import { QUANT_RULE } from './tools/summarizeForTest.mjs'
 import { QUANT_VOCAB } from './tools/quantVocab.mjs'
-import { clock, recLog, readState, draftAll, scriptAi, mkEnvIn, runStage } from './tools/extractKit.mjs'
+import { rollbackCore } from '../src/ops/rollbackCore.mjs'
+import { addNotes, clock, recLog, readState, draftAll, scriptAi, mkEnvIn, runStage } from './tools/extractKit.mjs'
 
 let TMP = ''
 const clone = (v) => JSON.parse(JSON.stringify(v))
@@ -103,6 +104,22 @@ describe('unit-extract-notop', function() {
         assert.deepEqual(Object.keys(readCache(cacheFile).notes), ['n'], '重建後寫回')
     })
 
+    it('重建:舊格式之快取(證據說明之讀法改變前;md 之 mtime 與大小皆同)→ 重判、不沿用先前之判定,存檔後為新格式', () => {
+        const dir = mkdir()
+        const cacheFile = `${dir}/notop.json`
+        const note = { id: 'n', file: writeNoteMd(`${dir}/n.md`, null), caveats: [PLAIN] }
+        const c1 = createNoTopCache(cacheFile, QUANT_DOMAIN.evidenceRule)
+        assert.equal(c1.of(note), false)
+        c1.save()
+        const raw = readCache(cacheFile)
+        assert.equal(raw.f, 2)
+        fs.writeFileSync(cacheFile, JSON.stringify({ ...raw, f: 1, notes: { n: raw.notes.n.map((x, i) => (i === 2 ? 1 : x)) } }))
+        const c2 = createNoTopCache(cacheFile, QUANT_DOMAIN.evidenceRule)
+        assert.equal(c2.of(note), false)
+        c2.save()
+        assert.deepEqual([readCache(cacheFile).f, readCache(cacheFile).notes.n[2]], [2, 0])
+    })
+
     it('記錄之 caveats:md 無 caveats 者判定取自記錄——記錄改了即重判(md 未改);md 有 caveats 者以 md 為準——記錄之改動不重判、不寫檔', () => {
         const dir = mkdir()
         const cacheFile = `${dir}/notop.json`
@@ -130,6 +147,28 @@ describe('unit-extract-notop', function() {
         for (const v of [null, undefined, 'n']) assert.equal(c.of(v), false)
         c.save()
         assert.equal(fs.existsSync(cacheFile), false, '無從比對之條目不寫入')
+    })
+
+    it('md 在而一時讀不到 → 該次只以記錄判、不寫入快取;可讀後以 md 判', () => {
+        const dir = mkdir()
+        const cacheFile = `${dir}/notop.json`
+        const note = { id: 'n', file: writeNoteMd(`${dir}/n.md`, [ADMIT]), caveats: [PLAIN] }
+        const c = createNoTopCache(cacheFile, QUANT_DOMAIN.evidenceRule)
+        const real = fs.readFileSync
+        fs.readFileSync = (f, ...rest) => {
+            if (f === note.file) throw Object.assign(new Error('EBUSY: 占用中'), { code: 'EBUSY' })
+            return real.call(fs, f, ...rest)
+        }
+        try {
+            assert.equal(c.of(note), false, '只以記錄判')
+            assert.equal(c.of({ ...note, caveats: [ADMIT] }), true, '記錄自承者照判')
+        }
+        finally {
+            fs.readFileSync = real
+        }
+        c.save()
+        assert.equal(fs.existsSync(cacheFile), false, '讀不到者不記下')
+        assert.equal(c.of(note), true, '以 md 判')
     })
 
     it('規則停用(null、未給、詞彙未給證據規則)→ 恆 false(自承者亦然)、不寫檔', () => {
@@ -193,5 +232,21 @@ describe('unit-extract-notop', function() {
         const md = fs.readFileSync(rec.file, 'utf8')
         for (const id of ['w1', 'w2', 'w3']) assert.ok(presumed(md, id), `${id}:\n${md}`)
         assert.deepEqual(Object.keys(readCache(cacheOf(env)).notes).sort(), ['w1', 'w2', 'w3'])
+    })
+
+    it('回退(rollbackCore):重渲染取同一判定——自承之出處所撐者照標推定詞,md 與回退目標版本之原文相同', async () => {
+        const env = mkEnv(['b1', 'b2', 'b3'].map((id) => ({ id, concepts: ['回退'], caveats: [ADMIT] })))
+        env.domains.extract = QUANT_DOMAIN
+        await runStage(env, scriptAi({ draft: draftBare }))
+        const rec = await coreOf(env)
+        const v1 = fs.readFileSync(rec.file, 'utf8')
+        await addNotes(env, ['b4', 'b5', 'b6'], ['回退'])
+        await runStage(env, scriptAi({ draft: draftBare }))
+        assert.equal((await coreOf(env)).version, 2, '前提:現為 v2')
+        const r = await rollbackCore(env.stores, '回退', { dirs: env.dirs, domain: QUANT_DOMAIN, clock, toVersion: 1 })
+        assert.equal(r.ok, true, r.messages.join('\n'))
+        const md = fs.readFileSync(rec.file, 'utf8')
+        for (const id of ['b1', 'b2', 'b3']) assert.ok(presumed(md, id), `${id}:\n${md}`)
+        assert.equal(md, v1)
     })
 })

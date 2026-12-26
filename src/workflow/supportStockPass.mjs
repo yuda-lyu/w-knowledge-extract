@@ -18,7 +18,8 @@ import { createOpStandards, opStandardsCtxOf, applyCtxOf, gateOps } from '../sta
 import { applyWithInvariants } from './applyWithInvariants.mjs'
 import { guardOps } from '../standards/opGuards.mjs'
 import { panelSeats } from '../core/summarizePackage.mjs'
-import { STATUS, textValueOf as str, textListOf as strs } from '../core/capturePackage.mjs'
+import { STATUS, cutAtChar, textValueOf as str, textListOf as strs } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { producedMetaOf } from '../core/producedChain.mjs'
 import { ES9, SUPPORT_WORD, claimAssertion, runSupportCheck, supportCheckCallOf } from '../standards/supportCheck.mjs'
 import { noteTitleFnOf } from '../stores/noteFacts.mjs'
@@ -61,7 +62,7 @@ import { extractStatInit } from '../logContract.mjs'
  */
 export async function runSupportStockPass(o) {
     const { state, concept, domain, seats, ai } = o
-    const log = typeof o.log === 'function' ? o.log : () => {}
+    const log = lineLogOf(o.log)
     const at = str(o.at)
     const keyOf = typeof o.keyOf === 'function' ? o.keyOf : () => ''
     const stats = extractStatInit(['stockChecked', 'stockSupported', 'stockRevised', 'stockRetracted', 'stockHeld', 'stockRetry', 'stockCalls', 'stockUnreadable'])
@@ -107,7 +108,7 @@ export async function runSupportStockPass(o) {
         if (d?.status === 'decided' && d.verdict.verdict === 'supported') {
             supported.push(it.key)
             exclOf(it.key, it.notes, d)
-            checks.push({ id: it.key, hash: hashOf(it.claim), status: STATUS.PASS, seats: panelSeats(d.votes), reason: str(d.verdict.reason).slice(0, 200) })
+            checks.push({ id: it.key, hash: hashOf(it.claim), status: STATUS.PASS, seats: panelSeats(d.votes), reason: cutAtChar(str(d.verdict.reason), 200) })
             continue
         }
         if (d?.status === 'decided') {
@@ -122,9 +123,9 @@ export async function runSupportStockPass(o) {
             continue
         }
         held.push({ id: it.key, why: d.why, detail: voteTextOf(d), hash: hashOf(it.claim) })
-        checks.push({ id: it.key, hash: hashOf(it.claim), status: STATUS.UNDETERMINED, seats: panelSeats(d.votes), reason: `${panelWhyLabelOf(d.why)}：${voteTextOf(d)}`.slice(0, 200) })
+        checks.push({ id: it.key, hash: hashOf(it.claim), status: STATUS.UNDETERMINED, seats: panelSeats(d.votes), reason: cutAtChar(`${panelWhyLabelOf(d.why)}：${voteTextOf(d)}`, 200) })
         // (待判登錄之 ctx.hash＝受檢雜湊:使用者豁免後素材未變即不重登;終審 §3 D5e)
-        log(`出處支持存量覆核[${concept}]：〔${it.key}〕判不了（${panelWhyLabelOf(d.why)}）——隔離、待判（使用者）：${voteTextOf(d).slice(0, 160)}`)
+        log(`出處支持存量覆核[${concept}]：〔${it.key}〕判不了（${panelWhyLabelOf(d.why)}）——隔離、待判（使用者）：${cutAtChar(voteTextOf(d), 160)}`)
     }
     // 語氣超出證據:依出處收斂措辭 → 納入閘 → 重判(受支持才採;一輪為限);修訂席或重判中止 → 該些主張本輪不動(不撤回)
     const reviseOps = []
@@ -146,7 +147,7 @@ export async function runSupportStockPass(o) {
                 toRetract.push(x)
                 continue
             }
-            const op0 = { op: 'revise', id: x.it.key, reason: `依出處收斂措辭（ES9 存量覆核：${notSupportedReasonsOf(x.d).join('；').slice(0, 80)}）`, fields: { text: fix.text, ...(fix.conditions !== undefined ? { conditions: fix.conditions } : {}), ...(fix.period !== undefined ? { period: fix.period } : {}) } }
+            const op0 = { op: 'revise', id: x.it.key, reason: `依出處收斂措辭（ES9 存量覆核：${cutAtChar(notSupportedReasonsOf(x.d).join('；'), 80)}）`, fields: { text: fix.text, ...(fix.conditions !== undefined ? { conditions: fix.conditions } : {}), ...(fix.period !== undefined ? { period: fix.period } : {}) } }
             // 操作守門(正體只轉違規處,ES3)→ 納入閘(ES2／ES4／ES17／外洩…;standards/opStandards.gateOps 一份)
             const g = gateOps([op0], { guard: guardOps, state, locale: o.locale, std })
             if (!g.ops.length) {
@@ -172,8 +173,8 @@ export async function runSupportStockPass(o) {
                 if (d2?.status === 'decided' && d2.verdict.verdict === 'supported') {
                     reviseOps.push(g.op)
                     exclOf(g.x.it.key, g.x.it.notes, d2)
-                    checks.push({ id: g.x.it.key, hash: stockHashOf(g.merged, g.x.it.notes, keyOf), status: STATUS.PASS, seats: panelSeats(d2.votes), reason: `修訂後受支持：${str(d2.verdict.reason)}`.slice(0, 200) })
-                    log(`出處支持存量覆核[${concept}]：〔${g.x.it.key}〕語氣超出證據——依出處收斂措辭後兩席判受支持（${str(g.merged.text).slice(0, 60)}）`)
+                    checks.push({ id: g.x.it.key, hash: stockHashOf(g.merged, g.x.it.notes, keyOf), status: STATUS.PASS, seats: panelSeats(d2.votes), reason: cutAtChar(`修訂後受支持：${str(d2.verdict.reason)}`, 200) })
+                    log(`出處支持存量覆核[${concept}]：〔${g.x.it.key}〕語氣超出證據——依出處收斂措辭後兩席判受支持（${cutAtChar(str(g.merged.text), 60)}）`)
                 }
                 else toRetract.push(g.x)
             }
@@ -181,8 +182,8 @@ export async function runSupportStockPass(o) {
     }
     const retractOps = []
     for (const x of toRetract) {
-        retractOps.push({ op: 'retract', id: x.it.key, reason: '覆核無出處支持', note: `兩席覆核：${notSupportedReasonsOf(x.d).join('；').slice(0, 160)}` })
-        checks.push({ id: x.it.key, hash: hashOf(x.it.claim), status: STATUS.VIOLATION, seats: panelSeats(x.d.votes), reason: notSupportedReasonsOf(x.d).join('；').slice(0, 200) })
+        retractOps.push({ op: 'retract', id: x.it.key, reason: '覆核無出處支持', note: `兩席覆核：${cutAtChar(notSupportedReasonsOf(x.d).join('；'), 160)}` })
+        checks.push({ id: x.it.key, hash: hashOf(x.it.claim), status: STATUS.VIOLATION, seats: panelSeats(x.d.votes), reason: cutAtChar(notSupportedReasonsOf(x.d).join('；'), 200) })
         log(`出處支持存量覆核[${concept}]：〔${x.it.key}〕兩席判不受出處支持（${[...new Set((x.d.votes || []).map((v) => v.verdict).filter((v) => v && typeof v === 'object' && v.verdict !== 'supported').map((v) => SUPPORT_WORD[v.verdict] || v.verdict))].join('、')}）——撤回（可還原：${EXTRACT_API_HINT.revive}）`)
     }
     // 寫入:程式差量 → 隔離 → 解除(受支持者、實際落地之修訂)→ 出處排除集 → 證據重算,皆於同一次套用之尾端;不變式違反者逐條剔除
@@ -191,7 +192,7 @@ export async function runSupportStockPass(o) {
     const finish = (ap) => {
         let s = ap.state
         const done = new Set(ap.applied.map((a) => a.id))
-            if (held.length) s = holdItems(s, held.map((h) => ({ id: h.id, std: ES9.std, why: `兩席覆核未能判定（${panelWhyLabelOf(h.why)}）`, hash: h.hash })), { at }).state
+        if (held.length) s = holdItems(s, held.map((h) => ({ id: h.id, std: ES9.std, why: `兩席覆核未能判定（${panelWhyLabelOf(h.why)}）`, hash: h.hash })), { at }).state
         // 解除隔離:受支持者、與實際落地之修訂(被拒或被剔之修訂仍隔離——其重判對象是未落地之文字)
         const rel = releaseHeld(s, supported.concat(reviseOps.filter((op) => done.has(op.id)).map((op) => op.id)))
         s = rel.state

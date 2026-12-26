@@ -33,7 +33,8 @@ import { runSupportGate, supportHoldClosure, SUPPORT_GATE_WHY } from './supportG
 import { prefixCandidate, trialApply, voteOps, programUnion, validateVia, droppedMajority, applyRefAliases, stripProgramFields, normalizeBareRefs, closeRefs, refsOf } from './candidates.mjs'
 import { ISSUE_TYPES, normalizeIssues, applyPatch, gateVerdicts } from './reviewGuards.mjs'
 import { callerOf, extractFanout } from './aiCall.mjs'
-import { textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
+import { cutAtChar, textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { RECHECK_REASONS } from '../standards/recheck.mjs'
 import { noteTitleFnOf } from '../stores/noteFacts.mjs'
 import { rejectKindOf, rejectTag, kindTally } from '../core/rejectKinds.mjs'
@@ -78,7 +79,7 @@ export function lengthIssues(ops, limits) {
 export function trimToLimit(text, limit) {
     const t = str(text)
     if (!limit || t.length <= limit) return t
-    const head = t.slice(0, limit)
+    const head = cutAtChar(t, limit)
     for (const re of [/[。；！？]/g, /[，、,]/g]) {
         let cut = -1
         for (const m of head.matchAll(re)) cut = m.index
@@ -216,7 +217,7 @@ export async function runPass(o) {
     const scope = o.scope || 'concept'
     const mode = ['consolidate', 'essence'].includes(o.mode) ? o.mode : 'delta'
     if (mode === 'essence' && typeof domain.buildEssencePrompt !== 'function') return { ok: false, error: 'domain 未提供 buildEssencePrompt（本質專步停用）', state, calls: [], degrade: [], stats: {}, trace: {} }
-    const log = typeof o.log === 'function' ? o.log : () => {}
+    const log = lineLogOf(o.log)
     const shouldStop = typeof o.shouldStop === 'function' ? o.shouldStop : () => false
     const at = str(o.at)
     const rulesText = rulesTextOf(domain, state)
@@ -369,7 +370,7 @@ export async function runPass(o) {
                 skipped = j.skipped
             }
         }
-        else union(useProgram ? '' : `整合失敗（${str(r.error).slice(0, 80)}）`)
+        else union(useProgram ? '' : `整合失敗（${cutAtChar(str(r.error), 80)}）`)
         stats.integrateMode = useProgram ? 'program' : 'llm'
     }
     // ref:漏寫 @ 者補回、依賴閉包(引用之新條目未被收入時以別名指回或自候選取回)
@@ -382,7 +383,9 @@ export async function runPass(o) {
         trace.closure = cl.added
         for (const x of cl.added) log(`提煉 ref 閉包[${concept}]：@${x.ref}（${x.by}）${x.how}`)
     }
-    integrated.forEach((op, n) => { if (!op._oid) op._oid = `i_${n + 1}` })
+    integrated.forEach((op, n) => {
+        if (!op._oid) op._oid = `i_${n + 1}`
+    })
     stats.integrated = integrated.length
     trace.integrated = clone(integrated)
 
@@ -412,7 +415,7 @@ export async function runPass(o) {
         if (r.ok && r.json) issues = normalizeIssues([...progIssues, ...(Array.isArray(r.json.issues) ? r.json.issues : [])])
         else {
             issues = normalizeIssues(progIssues)
-            degrade.push(`審計失敗（${str(r.error).slice(0, 80)}）：${progIssues.length ? '只以程式意見（超限、檢定標準）續跑' : '無意見續跑'}`)
+            degrade.push(`審計失敗（${cutAtChar(str(r.error), 80)}）：${progIssues.length ? '只以程式意見（超限、檢定標準）續跑' : '無意見續跑'}`)
         }
     }
     stats.issues = issues.length
@@ -437,7 +440,7 @@ export async function runPass(o) {
             stats.reviseBlockedBy = kindTally('reviseBlocked', p.log.filter((x) => !x.ok))
             for (const x of p.log.filter((y) => !y.ok)) log(`提煉修訂擋下[${concept}]${rejectTag(rejectKindOf('reviseBlocked', x.kind))}：${x.act} ${x.ref || ''} ${x.why}`)
         }
-        else degrade.push(`修訂失敗（${str(r.error).slice(0, 80)}）：採整合後之差量`)
+        else degrade.push(`修訂失敗（${cutAtChar(str(r.error), 80)}）：採整合後之差量`)
     }
 
     // ── B3 終審(逐操作裁決;剔除過閘門) ──
@@ -474,7 +477,7 @@ export async function runPass(o) {
             // 終審失敗(或未裁決任何操作):一般差量 → 建設性照套,破壞性(終態類與大幅 revise)存待審;整併 → 整份不套(只重組既有知識,未經終審不落地)
             finalDelta = { ops: mode === 'delta' ? reviewOps.map((x, i) => (opClass(ops[i], state) === 'destructive' ? { ...x, _withhold: true } : x)) : [] }
             if (gv) verdictInfo = { ...verdictInfo, verdictRejected: gv.rejected }
-            degrade.push(`${gv ? '終審未裁決任何操作' : `終審失敗（${str(r.error).slice(0, 80)}）`}：${mode === 'delta' ? '破壞性操作存待審' : '整份不套用'}`)
+            degrade.push(`${gv ? '終審未裁決任何操作' : `終審失敗（${cutAtChar(str(r.error), 80)}）`}：${mode === 'delta' ? '破壞性操作存待審' : '整份不套用'}`)
         }
     }
 
@@ -498,8 +501,19 @@ export async function runPass(o) {
     let supportExclusions = []
     if (mode !== 'essence' && o.supportCheck && typeof o.supportCheck === 'object' && o.supportCheck.seats?.first && typeof domain.buildSupportCheckPrompt === 'function') {
         const sg = await runSupportGate({
-            ops: finalDelta.ops, state, batch: applyCtx.batch, concept, domain, seats: { check: o.supportCheck.seats, revise: seats.revise },
-            contentOf, titleOf, gate: (xs) => gate(xs, verdictInfo.droppedRefs), call, log, tag: '提煉', words: { infra: mode === 'delta' ? '存待審' : '本次不採（整併無待審可存）' },
+            ops: finalDelta.ops,
+            state,
+            batch: applyCtx.batch,
+            concept,
+            domain,
+            seats: { check: o.supportCheck.seats, revise: seats.revise },
+            contentOf,
+            titleOf,
+            gate: (xs) => gate(xs, verdictInfo.droppedRefs),
+            call,
+            log,
+            tag: '提煉',
+            words: { infra: mode === 'delta' ? '存待審' : '本次不採（整併無待審可存）' },
         })
         Object.assign(stats, sg.stats)
         trace.supportOut = sg.trace.supportOut

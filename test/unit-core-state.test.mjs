@@ -9,7 +9,8 @@ import { applyDelta, coverageOf, commitBatch, queuePendingReview } from '../src/
 import { applyVerdicts, pendingReviewOps, DISPUTE_DROP_REASONS, DOUBT_REASONS, DROP_REASONS, NEW_ITEM_DROP_REASONS, FIXABLE_FIELDS } from '../src/workflow/verdicts.mjs'
 import { stateDigest } from '../src/stores/stateDigest.mjs'
 import { makeEvidence, UNASSESSED } from '../src/stores/evidence.mjs'
-import { seedCore } from './tools/extractKit.mjs'
+import { recordOf, twinRedirectBodyOf } from '../src/stores/coreProjection.mjs'
+import { seedCore, assertOneLined, assertCutAtChar, richCoreState } from './tools/extractKit.mjs'
 
 const B = (...ids) => ids.map((id, k) => ({ code: `N${k + 1}`, id }))
 const BATCH = B('n1', 'n2', 'n3', 'n4')
@@ -19,14 +20,50 @@ const claim = (s, id) => findItem(s, id)?.item
 
 /** 以一組操作建立起點狀態(並落帳,使 consumed 涵蓋出處;造法取共用件 seedCore,test/tools/extractKit) */
 function seed() {
-    return seedCore({ concept: '均值回歸', ops: [
-        { op: 'add', ref: 'a', kind: 'principle', text: '價格偏離均值後傾向回歸', sources: ['N1'] },
-        { op: 'add', ref: 'b', kind: 'pitfall', text: '強趨勢下回歸失效', conditions: ['強趨勢'], sources: ['N2'] },
-        { op: 'add', ref: 'c', kind: 'rule', text: '偏離兩個標準差以上才進場', sources: ['N3'] },
-        { op: 'param_add', ref: 'p', name: '半衰期', value: '5–20 日', claim: '@a', sources: ['N1'] },
-        { op: 'question_add', ref: 'q', text: '回歸速度是否隨市況而變', sources: [] },
-    ], batch: BATCH, at: 'T' })
+    return seedCore({
+        concept: '均值回歸',
+        ops: [
+            { op: 'add', ref: 'a', kind: 'principle', text: '價格偏離均值後傾向回歸', sources: ['N1'] },
+            { op: 'add', ref: 'b', kind: 'pitfall', text: '強趨勢下回歸失效', conditions: ['強趨勢'], sources: ['N2'] },
+            { op: 'add', ref: 'c', kind: 'rule', text: '偏離兩個標準差以上才進場', sources: ['N3'] },
+            { op: 'param_add', ref: 'p', name: '半衰期', value: '5–20 日', claim: '@a', sources: ['N1'] },
+            { op: 'question_add', ref: 'q', text: '回歸速度是否隨市況而變', sources: [] },
+        ],
+        batch: BATCH,
+        at: 'T'
+    })
 }
+
+/** 共用狀態 richCoreState() 之狀態摘要(1.0.115 之輸出;整併所見之全部欄位、終審存疑一律顯示)——一般內容之摘要不隨壓行改變 */
+const RICH_DIGEST = `【本質】本質文字（依〔C1〕）
+【主張】共 3 條
+〔C1〕[rule｜面向一] 主張一｜條件：條件一；條件二｜利：利一；利二｜弊：弊一；弊二｜時期：期間一｜銳評：銳評一｜證據中、出處 1 篇
+〔C2〕[rule] 失撐主張｜證據中、出處 0 篇、出處已撤（待補出處）
+〔C3〕[rule] 待判主張｜證據中、出處 1 篇、出處支持未能判定（隔離待判，勿引用）
+【爭議】（各方以 side k 標示，k 即操作之 "side" 值，自 0 起）
+〔D1〕爭議之問｜side 0：甲方立場〔理論〕｜side 1：乙方立場｜終審存疑（非對立）：存疑之註
+【參數】
+〔P1〕參數一＝值一（參數條件）｜時期：參數期間
+【待解問題】
+〔Q1〕待解之問
+【相關概念】相關一、相關二
+【待審（終審失敗或未得裁決而暫緩之不可逆操作——取代、撤回、合併、拆解；出處支持覆核未完成之操作；勿重複提出）】〔C1〕supersede→〔@x〕
+【已取代／撤回】〔C4〕撤回（離題）、〔C5〕取代、〔D2〕撤回（非對立）、〔D3〕撤回（離題）、〔P2〕取代`
+/** 同上狀態之索引行(1.0.115 之輸出;indexLen 為預設之 30) */
+const RICH_INDEX = `【本質】本質文字（依〔C1〕）
+【主張】共 3 條（其中 0 條附全文，其餘只列索引）
+〔C1〕（索引）主張一…
+〔C2〕（索引）失撐主張…
+〔C3〕（索引）待判主張…
+【爭議】（各方以 side k 標示，k 即操作之 "side" 值，自 0 起）
+〔D1〕（索引）爭議之問…
+【參數】
+〔P1〕（索引）參數一＝值一…
+【待解問題】
+〔Q1〕（索引）待解之問…
+【相關概念】相關一、相關二
+【待審（終審失敗或未得裁決而暫緩之不可逆操作——取代、撤回、合併、拆解；出處支持覆核未完成之操作；勿重複提出）】〔C1〕supersede→〔@x〕
+【已取代／撤回】〔C4〕撤回（離題）、〔C5〕取代、〔D2〕撤回（非對立）、〔D3〕撤回（離題）、〔P2〕取代`
 
 describe('unit-core-state', function() {
 
@@ -524,6 +561,15 @@ describe('unit-core-state', function() {
             const s2 = commitBatch(r2.state, { used: ['n1', 'n4'] })
             const r3 = run(s2, [{ op: 'dispute_update', id: 'D1', note: 'n', sources: ['N3'], _doubt: { reason: '非對立', note: '再疑' } }])
             assert.equal(findItem(r3.state, 'D1').item.doubt.count, 2)
+            // 未給理由者(舊形之存疑)以「非對立」落帳
+            const r4 = run(s2, [{ op: 'dispute_update', id: 'D1', note: 'n', sources: ['N3'], _doubt: { note: '只有說明' } }])
+            assert.deepEqual([findItem(r4.state, 'D1').item.doubt.reason, findItem(r4.state, 'D1').item.doubt.note], ['非對立', '只有說明'])
+            // 理由不屬終審存疑之列舉者不落帳(操作照套):爭議上之存疑與沿革皆不動
+            for (const reason of ['離題', 'toString', '甲\n## 沿革']) {
+                const odd = run(s2, [{ op: 'dispute_update', id: 'D1', note: 'n', sources: ['N3'], _doubt: { reason, note: '再疑' } }])
+                const item = findItem(odd.state, 'D1').item
+                assert.deepEqual([reasons(odd), item.doubt, item.history.filter((h) => h.op === 'doubt').length], [[], findItem(s2, 'D1').item.doubt, 1], reason)
+            }
             assert.deepEqual(checkInvariants(s2, commitBatch(r3.state, { used: ['n3'] }), { touched: r3.touched }), [])
             // doubt 用於非爭議類 → 裁決無效、按未裁決保留;拆解不可以「非對立」剔除(剔除拆解＝保留爭議,理由另列)
             const bad = applyVerdicts({ ops }, [{ i: 0, action: 'doubt', note: 'x' }, { i: 3, action: 'drop', reason: '非對立' }])
@@ -756,6 +802,15 @@ describe('unit-core-state', function() {
             assert.deepEqual(checkInvariants(s, r2.state, { touched: r2.touched }), [])
         })
 
+        it('暫緩之操作其理由為錯型之值者:存入待審前轉為文字(物件視為未給、清單併為一句),落盤後可再載入', () => {
+            for (const [reason, text] of [[{ a: 1 }, ''], [['甲', '乙'], '甲；乙'], ['離題', '離題']]) {
+                const r = run(seed(), [{ op: 'retract', id: 'C1', reason, ref: { b: 1 } }], { withhold: ['retract'] })
+                assert.deepEqual([r.rejected, r.withheld.map((w) => [w.resolved.reason, w.resolved.ref])], [[], [[text, '']]])
+                const q = queuePendingReview(r.state, r.withheld, { at: 'T', reason: '終審失敗' })
+                assert.equal(normalizeState(JSON.parse(JSON.stringify(q.state))).pendingReview[0].op.reason, text)
+            }
+        })
+
         it('終審失敗之降級:終態操作暫緩並保存待審(@ref 換成實際 id),其筆記算涵蓋;待審目標轉為終態者丟棄;上限 20', () => {
             const s = seed()
             const r = run(s, [
@@ -973,7 +1028,9 @@ describe('unit-core-state', function() {
                         param_add: { op: 'param_add', ref: `r${k}`, name: 'k', value: pick(['1', '']), claim: pick(['', anyId()]), sources: src() },
                         question_add: { op: 'question_add', text: 'q?', sources: src() },
                         question_resolve: { op: 'question_resolve', id: anyId(), resolution: 'r', sources: src() },
-                        dispute_dissolve: (() => { const id = anyId(); const reason = pick(['r', '']); const k = pick(['rule', 'pitfall', 'principle', 'x']); return { op: 'dispute_dissolve', id, reason, kinds: [k, k] } })(),
+                        dispute_dissolve: (() => {
+                            const id = anyId(); const reason = pick(['r', '']); const k = pick(['rule', 'pitfall', 'principle', 'x']); return { op: 'dispute_dissolve', id, reason, kinds: [k, k] }
+                        })(),
                         essence: { op: 'essence', text: `本質${round}`, claims: [anyId()], reason: 'r' },
                         related_add: { op: 'related_add', concepts: [pick(['甲', '乙'])] },
                         merge: { op: 'merge', into: anyId(), from: [anyId()], reason: 'r' },
@@ -1098,6 +1155,73 @@ describe('unit-core-state', function() {
 
     describe('normalizeState／stateDigest', function() {
 
+        describe('normalizeState:清單欄位連同其元素之形狀(不合者為壞檔,不到渲染才拋)', () => {
+            /** 各段皆有內容之狀態,另補渲染夾具所無之清單欄位 */
+            const full = () => richCoreState((s) => {
+                Object.assign(s.claims[0], { history: [{ version: 1 }], splitInto: ['C2'] })
+                Object.assign(s.disputes[0], { sources: ['n1'], history: [{ version: 1 }] })
+                Object.assign(s.disputes[0].sides[0], { claims: ['C1'] })
+                Object.assign(s.parameters[0], { history: [{ version: 1 }] })
+                Object.assign(s.questions[0], { history: [{ version: 1 }] })
+                Object.assign(s, { skipped: [{ id: 'n8' }], changelog: [{ version: 1, batch: ['n1'] }], renderHashes: ['h'], seenConflicts: ['e'], srcExcluded: { C1: { ids: ['n9'] } } })
+            })
+            /** 一值內全部陣列之路徑 */
+            const listsOf = (v, at = []) => (v && typeof v === 'object' ? [...(Array.isArray(v) ? [at] : []), ...Object.entries(v).flatMap(([k, x]) => listsOf(x, [...at, k]))] : [])
+            const at = (s, p) => p.reduce((o, k) => o[k], s)
+            const isBad = (e) => e.code === CORRUPT_STATE_CODE
+            /** 清單所存者為文字(否則為物件) */
+            const LISTS = listsOf(full()).map((p) => ({ p, name: p.map((k) => (/^\d+$/.test(k) ? `[${k}]` : `.${k}`)).join('').slice(1), text: typeof at(full(), p)[0] === 'string' }))
+
+            it('前提:各段皆有內容之狀態本身合格;清單欄位涵蓋狀態預設之全部陣列欄與各內層清單', () => {
+                assert.doesNotThrow(() => normalizeState(full()))
+                const names = new Set(LISTS.map((x) => x.name.replace(/\[\d+\]/g, '')))
+                for (const [k, v] of Object.entries(emptyState())) if (Array.isArray(v)) assert.ok(names.has(k), k)
+                assert.deepEqual([...names].sort(), ['changelog', 'changelog.batch', 'claims', 'claims.conditions', 'claims.cons', 'claims.history', 'claims.pros', 'claims.sources', 'claims.splitInto', 'consumed',
+                    'disputes', 'disputes.history', 'disputes.sides', 'disputes.sides.claims', 'disputes.sides.conditions', 'disputes.sides.sources', 'disputes.sources', 'essence.claims', 'essence.sources', 'essenceHistory',
+                    'parameters', 'parameters.history', 'parameters.sources', 'pendingReview', 'questions', 'questions.history', 'questions.sources', 'related', 'renderHashes', 'seenConflicts', 'skipped', 'srcExcluded.C1.ids'])
+            })
+
+            it('每一清單:元素為 null、他型別,或該欄非陣列者皆拋「核心狀態檔錯形狀」並指明欄位路徑', () => {
+                for (const { p, name, text } of LISTS) {
+                    for (const bad of [null, 7, ['x'], text ? { a: 1 } : 'x']) {
+                        const s = full()
+                        at(s, p).push(bad)
+                        const i = at(s, p).length - 1
+                        assert.throws(() => normalizeState(s), (e) => isBad(e) && e.message === `核心狀態檔錯形狀（${text ? `${name} 之元素應為字串` : `${name}[${i}] 應為物件`}）`, `${name}：${JSON.stringify(bad)}`)
+                    }
+                    const s = full()
+                    at(s, p.slice(0, -1))[p.at(-1)] = 'x'
+                    assert.throws(() => normalizeState(s), (e) => isBad(e) && e.message === `核心狀態檔錯形狀（${name} 應為陣列）`, name)
+                }
+            })
+
+            it('內層清單缺欄或為 null 者照收(舊狀態檔);待審之項無操作者為壞檔;自由文字欄收數字與布林以外之型別者見驗形表之測試', () => {
+                for (const { p } of LISTS.filter((x) => x.p.length > 1)) {
+                    for (const v of [undefined, null]) {
+                        const s = full()
+                        at(s, p.slice(0, -1))[p.at(-1)] = v
+                        assert.doesNotThrow(() => normalizeState(s), p.join('.'))
+                    }
+                }
+                for (const op of [undefined, null, 'x', []]) {
+                    const s = full()
+                    s.pendingReview.push({ op, reason: '由' })
+                    assert.throws(() => normalizeState(s), (e) => isBad(e) && e.message === '核心狀態檔錯形狀（pendingReview[1].op 應為物件）', JSON.stringify(op))
+                }
+                const s = full()
+                s.parameters[0].value = 2026
+                assert.equal(normalizeState(s).parameters[0].value, 2026)
+            })
+
+            it('不合處逾三者只列前三;半個字元於載入時補正,不改寫輸入', () => {
+                assert.throws(() => normalizeState({ ...full(), claims: [1, 2, 3, 4] }), { message: '核心狀態檔錯形狀（claims[0] 應為物件；claims[1] 應為物件；claims[2] 應為物件）' })
+                const s = full()
+                s.claims[0].text = '甲\ud83d'
+                assert.equal(normalizeState(s).claims[0].text, '甲\u{FFFD}')
+                assert.equal(s.claims[0].text, '甲\ud83d')
+            })
+        })
+
         it('normalizeState:只收 v＝STATE_VERSION(3)——其他版本(較舊、較新、0、缺 v)一律拒讀,訊息以「格式版本」起頭(不升級、不降級);非物件拒讀;v＝3 原樣正規化(缺欄補預設、既有內容不動、不修改輸入)', () => {
             assert.equal(STATE_VERSION, 3)
             const reject = (v) => `格式版本 ${v} 非本套件之 3，拒讀（本套件只讀寫本格式之狀態檔）`
@@ -1143,6 +1267,91 @@ describe('unit-core-state', function() {
             assert.match(stateDigest(withE), /^【本質】偏離均值之價格傾向回歸（依〔C1〕）$/m)
         })
 
+        describe('核心投影之外來文字(EXT-42)', () => {
+            it('分身轉址頁:兩概念名壓成單行(H1 與內文各自一行)', () => {
+                const bodyOf = (twin, into) => twinRedirectBodyOf({ twin: { concept: twin }, into: { id: 'k', concept: into }, archivedFile: 'a.md' })
+                assertOneLined('分身之概念名', (v) => bodyOf(v, '主概念'))
+                assertOneLined('主核心之概念名', (v) => bodyOf('分身概念', v))
+                assert.equal(bodyOf('分身概念', '主概念'), '# 分身概念\n\n本概念已併入 [[k]]（主概念）。合併前之內容已封存於 a.md。')
+                assert.equal(twinRedirectBodyOf(undefined), '# \n\n本概念已併入 [[]]（）。合併前之內容已封存於 。')
+            })
+
+            it('cores 記錄之本質:壓成單行、截至 300 字而不切斷代理對;狀態已帶半個字元者以替代字元入庫(集合不收半個字元)', async () => {
+                const essenceOf = (text) => recordOf(richCoreState((s) => {
+                    s.essence.text = text
+                }), { id: 'k', file: 'k.md', prev: null }).essence
+                assertOneLined('本質', essenceOf)
+                await assertCutAtChar('本質', essenceOf, 300)
+                assert.equal(essenceOf('甲\ud83d'), '甲\u{FFFD}')
+            })
+        })
+
+        describe('stateDigest:外來文字壓成單行(EXT-42)', () => {
+            /** 全文摘要(整併所見之全部欄位、終審存疑一律顯示) */
+            const digestOf = (set) => stateDigest(richCoreState(set), { full: true, allDoubts: true })
+            /** 索引行(只見 id 與前段文字);indexLen 給大者看全 */
+            const indexOf = (set, indexLen = 400) => stateDigest(richCoreState(set), { only: new Set(), indexLen })
+            const mid = (v) => ['頭', v, '尾']
+            const FIELDS = {
+                '本質': (v) => digestOf((s) => (s.essence.text = v)),
+                '主張 facet': (v) => digestOf((s) => (s.claims[0].facet = v)),
+                '主張 text': (v) => digestOf((s) => (s.claims[0].text = v)),
+                '主張 conditions': (v) => digestOf((s) => (s.claims[0].conditions = mid(v))),
+                '主張 pros': (v) => digestOf((s) => (s.claims[0].pros = mid(v))),
+                '主張 cons': (v) => digestOf((s) => (s.claims[0].cons = mid(v))),
+                '主張 period': (v) => digestOf((s) => (s.claims[0].period = v)),
+                '主張 critique': (v) => digestOf((s) => (s.claims[0].critique = v)),
+                '爭議之方 position': (v) => digestOf((s) => (s.disputes[0].sides[0].position = v)),
+                '爭議之方 basis': (v) => digestOf((s) => (s.disputes[0].sides[0].basis = v)),
+                '存疑 note': (v) => digestOf((s) => (s.disputes[0].doubt.note = v)),
+                '爭議 question': (v) => digestOf((s) => (s.disputes[0].question = v)),
+                '參數 name': (v) => digestOf((s) => (s.parameters[0].name = v)),
+                '參數 value': (v) => digestOf((s) => (s.parameters[0].value = v)),
+                '參數 conditions': (v) => digestOf((s) => (s.parameters[0].conditions = v)),
+                '參數 period': (v) => digestOf((s) => (s.parameters[0].period = v)),
+                '待解問題 text': (v) => digestOf((s) => (s.questions[0].text = v)),
+                '相關概念': (v) => digestOf((s) => (s.related = mid(v))),
+                '待審 id': (v) => digestOf((s) => (s.pendingReview[0].op.id = v)),
+                '待審 into': (v) => digestOf((s) => (s.pendingReview[0].op = { op: 'merge', into: v })),
+                '待審 ref': (v) => digestOf((s) => (s.pendingReview[0].op = { op: 'add', ref: v })),
+                '待審 by': (v) => digestOf((s) => (s.pendingReview[0].op.by = v)),
+                '撤回之 retractReason': (v) => digestOf((s) => (s.claims[3].retractReason = v)),
+                '索引行:主張': (v) => indexOf((s) => (s.claims[0].text = v)),
+                '索引行:爭議': (v) => indexOf((s) => (s.disputes[0].question = v)),
+                '索引行:參數名': (v) => indexOf((s) => (s.parameters[0].name = v)),
+                '索引行:參數': (v) => indexOf((s) => (s.parameters[0].value = v)),
+                '索引行:待解問題': (v) => indexOf((s) => (s.questions[0].text = v)),
+            }
+
+            for (const [name, render] of Object.entries(FIELDS)) {
+                it(`逐欄差分:${name}——各類空白壓成單一半形空格,不截字;條目之列數不變`, () => {
+                    assertOneLined(name, render)
+                    assert.equal(render('甲\n〔C9〕[principle] 假主張').split('\n').length, render('甲').split('\n').length, '不多出一列')
+                })
+            }
+
+            it('索引行之字數上限以壓行後計:恰滿者全列、多一字者截;切點落在代理對中間者少取一個碼元', () => {
+                const lineOf = (text, n) => indexOf((s) => (s.claims[0].text = text), n).split('\n').find((l) => l.startsWith('〔C1〕'))
+                assert.equal(lineOf('一二\n\n 三四五', 6), '〔C1〕（索引）一二 三四五…', '壓行後恰 6 字')
+                assert.equal(lineOf('一二\n\n 三四五六', 6), '〔C1〕（索引）一二 三四五…', '多一字')
+                assert.equal(lineOf('一二三四五😀六', 6), '〔C1〕（索引）一二三四五…')
+                assert.equal(lineOf('一二三四😀六', 6), '〔C1〕（索引）一二三四😀…', '代理對恰在上限內者照收')
+                assert.ok(indexOf((s) => (s.claims[0].text = '一二三四五😀六'), 6).isWellFormed())
+            })
+
+            it('條目之附註(opt.marks)接在該列末尾:主張、爭議、參數皆然;未列者不加', () => {
+                const text = stateDigest(richCoreState(), { full: true, allDoubts: true, marks: new Map([['C1', '附註甲'], ['D1', '附註乙'], ['P1', '附註丙']]) })
+                const marked = text.split('\n').filter((l) => /｜附註[甲乙丙]$/.test(l)).map((l) => [l.slice(0, 4), l.slice(-3)])
+                assert.deepEqual(marked, [['〔C1〕', '附註甲'], ['〔D1〕', '附註乙'], ['〔P1〕', '附註丙']])
+                assert.equal(text.replace(/｜附註[甲乙丙]$/gm, ''), RICH_DIGEST)
+            })
+
+            it('一般內容(無其他空白字元、無連續與頭尾空白):全文摘要與索引行與修前逐字相等', () => {
+                assert.equal(digestOf(), RICH_DIGEST)
+                assert.equal(indexOf(undefined, 30), RICH_INDEX)
+            })
+        })
+
         it('side k 一致:摘要各方標 side k、k 即操作之 side 值;side 收整數、數字字串與「side k」;錯誤訊息列現有範圍', () => {
             const s = run(seed(), [{ op: 'dispute_add', question: '回歸速度', sides: [{ position: '快', claims: ['C1'] }, { position: '慢', claims: ['C2'] }], sources: ['N1'] }]).state
             assert.match(stateDigest(s), /【爭議】（各方以 side k 標示，k 即操作之 "side" 值，自 0 起）\n〔D1〕回歸速度｜side 0：快（引〔C1〕）｜side 1：慢（引〔C2〕）/)
@@ -1163,6 +1372,7 @@ describe('unit-core-state', function() {
             const T = '2026-10-01T00:00:00+08:00'
             const t = applyDelta(s, v.delta, { batch: BATCH, at: T }).state
             assert.deepEqual([t.disputes[0].doubt.at, t.disputes[0].doubt.version], [T, t.version])
+            assert.equal(applyDelta(s, v.delta, { batch: BATCH, at: T, limits: { note: 0 } }).state.disputes[0].doubt.note, '兩方回答不同問題', '說明之字數上限設為 0 時,存疑之說明仍照記')
             const line = /｜終審存疑（非對立）：兩方回答不同問題/
             assert.match(stateDigest({ ...t, proposedAt: T }), line, '存疑產生之提煉落盤時 proposedAt＝其時刻 → 下一次起草看得到')
             assert.doesNotMatch(stateDigest({ ...t, proposedAt: '2026-10-02T00:00:00+08:00' }), line, '其後之提煉落盤 → 不再呈現')

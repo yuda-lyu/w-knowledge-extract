@@ -24,7 +24,8 @@ import { supportItemsOf, runSupportCheck, supportCheckCallOf, supportByEffects, 
 import { REVISABLE_KINDS, revisableOf, fieldsOf, applySupportFixes, runSupportRevise, parseSupportRevise, checkSupportRevise } from '../standards/supportRevise.mjs'
 import { panelRetryOf, voteTextOf } from '../standards/panelVotes.mjs'
 import { extractStatInit } from '../logContract.mjs'
-import { textValueOf as str } from '../core/capturePackage.mjs'
+import { cutAtChar, textValueOf as str } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 
 
 /** 不採／留待之理由字樣(droppedRefs、待審之理由與日誌同讀) */
@@ -70,7 +71,7 @@ export async function runSupportGate(o) {
     const ops = isarr(o.ops) ? o.ops : []
     const { state, concept, domain } = o
     const batch = isarr(o.batch) ? o.batch : []
-    const log = isfun(o.log) ? o.log : () => {}
+    const log = lineLogOf(o.log)
     const tag = str(o.tag) || '提煉'
     const words = { rejected: '不採', undetermined: '不採', infra: '存待審', unreadable: '不採', ...(isobj(o.words) ? o.words : {}) }
     const contentOf = isfun(o.contentOf) ? o.contentOf : () => null
@@ -161,9 +162,9 @@ export async function runSupportGate(o) {
                         trace.supportRevise.push({ op: x.op.op, id, out: 'infra' })
                         continue
                     }
-                    trace.supportRevise.push({ op: x.op.op, id, out: c2 === 'ok' ? 'supported' : 'not-supported', text: its.map((it) => it.text.slice(0, 160)) })
+                    trace.supportRevise.push({ op: x.op.op, id, out: c2 === 'ok' ? 'supported' : 'not-supported', text: its.map((it) => cutAtChar(it.text, 160)) })
                     if (c2 === 'ok') out.replaced.set(x.op, x.revised)
-                    log(`${tag}出處覆核修訂[${concept}]：${label(x.op)} 依出處收斂措辭後${c2 === 'ok' ? '兩席判受支持——照套修訂後之文字' : `仍未受支持——${words.rejected}`}（${its.map((it) => it.text).join('｜').slice(0, 80)}）`)
+                    log(`${tag}出處覆核修訂[${concept}]：${label(x.op)} 依出處收斂措辭後${c2 === 'ok' ? '兩席判受支持——照套修訂後之文字' : `仍未受支持——${words.rejected}`}（${cutAtChar(its.map((it) => it.text).join('｜'), 80)}）`)
                 }
             }
             stats.supportRevised = out.replaced.size
@@ -172,7 +173,7 @@ export async function runSupportGate(o) {
     }
 
     // ── 分流 ──
-    const itemsOf = (xs) => xs.map((x) => ({ kind: x.it.kind, text: x.it.text.slice(0, 160), notes: x.it.notes, status: x.d?.status || '', verdict: x.d?.verdict?.verdict || '', why: x.d?.why || '', votes: voteTextOf(x.d, { chars: 80, bareProvider: true, list: true }) }))
+    const itemsOf = (xs) => xs.map((x) => ({ kind: x.it.kind, text: cutAtChar(x.it.text, 160), notes: x.it.notes, status: x.d?.status || '', verdict: x.d?.verdict?.verdict || '', why: x.d?.why || '', votes: voteTextOf(x.d, { chars: 80, bareProvider: true, list: true }) }))
     const reasonsOf = (x) => (x.d?.votes || []).map((v) => v.verdict).filter((v) => v && typeof v === 'object' && v.verdict !== 'supported').map((v) => SUPPORT_WORD[v.verdict] || v.verdict)
     const gone = new Set()
     for (const [op, xs] of byOp) {
@@ -197,12 +198,12 @@ export async function runSupportGate(o) {
         if (c === 'rejected') {
             out.rejected.push({ op, why })
             stats.supportRejected++
-            log(`${tag}出處覆核[${concept}]：${label(op)} ${why}——${words.rejected}（${xs[0].it.text.slice(0, 60)}）`)
+            log(`${tag}出處覆核[${concept}]：${label(op)} ${why}——${words.rejected}（${cutAtChar(xs[0].it.text, 60)}）`)
         }
         else {
             out.undetermined.push({ op, notes: [...new Set(xs.flatMap((x) => x.it.notes))] })
             stats.supportUndetermined++
-            log(`${tag}出處覆核[${concept}]：${label(op)} ${why}——${words.undetermined}（${xs[0].it.text.slice(0, 60)}）`)
+            log(`${tag}出處覆核[${concept}]：${label(op)} ${why}——${words.undetermined}（${cutAtChar(xs[0].it.text, 60)}）`)
         }
     }
     // 受支持之操作:兩席皆未列為支持之出處——新增出處者移除,既有主張之改寫／合併記入排除集(⑳;呼叫端套用後寫)

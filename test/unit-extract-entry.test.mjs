@@ -4,7 +4,8 @@
 //   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者:三個單一匯入點 core/capturePackage.mjs(抓取埠)、core/summarizePackage.mjs(摘要埠)、core/relatePackage.mjs(關聯埠)——不是本套件
-//     之公開模組;三套件之件自其套件取用
+//     之公開模組;三套件之件自其套件取用。另五支為內部共用件(core/textSafe.mjs 外來文字之處置、core/extractOptions.mjs 選項之嚴格讀取、ops/opLock.mjs 維運函數之執行鎖、
+//     stores/coreResume.mjs 中斷後接續之標記與檔名、stores/stateShape.mjs 狀態檔之形狀):只供各站點呼叫,不承諾介面
 //   ④拆檔不得隱性丟名:現入口之名集 ⊇ 拆檔前之名集(凍結之清單)
 // 名稱之全集由各公開模組之命名空間推導(不手寫全部名稱:他模組新增之匯出自然掛入);關鍵積木之抽查只列既有之名。
 // 【本檔為入口四條規則之唯一家】只有具名匯出、無 undefined 成員、全部公開模組之具名匯出掛入入口、入口成員恰為其聯集——unit-extract-package 不另寫
@@ -25,8 +26,9 @@ import { sourceFilesOf, lexSource } from './tools/captureForTest.mjs'
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-// 不是公開模組:三個單一匯入點(轉出抓取／摘要／關聯套件之件)
-const NOT_PUBLIC = new Set(['core/capturePackage.mjs', 'core/summarizePackage.mjs', 'core/relatePackage.mjs'])
+// 不是公開模組:三個單一匯入點(轉出抓取／摘要／關聯套件之件)、內部共用件(名稱不在入口,見下「內部共用件」案)
+const INTERNAL = ['core/textSafe.mjs', 'core/extractOptions.mjs', 'ops/opLock.mjs', 'stores/coreResume.mjs', 'stores/stateShape.mjs']
+const NOT_PUBLIC = new Set(['core/capturePackage.mjs', 'core/summarizePackage.mjs', 'core/relatePackage.mjs', ...INTERNAL])
 
 // 入口中與抓取套件之件同一實體之名:提煉之 ai 段即抓取套件之 ai 段之 schema(以本套件之名別名轉出同一物件,不另寫)
 const CAPTURE_SAME_ALLOWED = Object.freeze({ EXTRACT_AI_SCHEMA: 'AI_SCHEMA' })
@@ -157,11 +159,21 @@ describe('unit-extract-entry', function() {
         const missing = []
         for (const f of libraryFiles()) {
             const mod = await import(pathToFileURL(path.join(PKG, 'src', f)).href)
-            const own =Object.keys(mod).filter((k) => k !== 'default')
+            const own = Object.keys(mod).filter((k) => k !== 'default')
             assert.ok(own.length > 0, `${f} 無任何具名匯出(公開模組須有具名積木)`)
             for (const k of own) if (WKnowledgeExtract[k] !== mod[k]) missing.push(`${f}:${k}`)
         }
         assert.deepEqual(missing, [], '未掛入入口(或同名而不同實體)之具名匯出')
+    })
+
+    it('內部共用件之名稱與實體皆不在入口(列入即成為須維持之公開介面)', async () => {
+        for (const f of INTERNAL) {
+            const mod = await import(pathToFileURL(path.join(PKG, 'src', f)).href)
+            const names = Object.keys(mod).filter((k) => k !== 'default')
+            assert.ok(names.length > 0, `${f} 無具名匯出`)
+            assert.deepEqual(names.filter((k) => k in WKnowledgeExtract), [])
+            assert.deepEqual(sameEntitiesWith(mod), {})
+        }
     })
 
     it('名稱無衝突:不同公開模組匯出同名時須為同一實體(獨立走訪重驗,不依賴載入期之檢查);入口之成員恰為各公開模組具名匯出之聯集', async () => {

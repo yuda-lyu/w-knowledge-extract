@@ -3,8 +3,8 @@
 //
 // 【狀態為真理、md 與 cores 記錄為投影】所有投影寫入器皆經 renderOf(同一狀態逐字相同)與 recordOf(rev 與 id 計數之高水位);
 //   渲染雜湊寫回狀態,下次落盤據以判手改。
-// 【寫入順序】dirty 標記 → 狀態(CAS、原子寫、.prev)→ 再驗磁碟 rev → md(手改偵測)→ cores 記錄 → 筆記 extractedAt → 清 dirty;
-//   中斷者由 dirty 標記補做(stages/extractMaintain)。
+// 【寫入順序】dirty 標記 → 狀態(CAS、原子寫;其後 .prev)→ 再驗磁碟 rev → md(手改偵測)→ cores 記錄 → 筆記 extractedAt → 待併之分身 → 清 dirty;
+//   中斷者由 dirty 標記補做(stages/extractMaintain)。標記之立、撤、清與待併之分身一律經 stores/coreResume。
 // 【不取 domain 模組】版型取呼叫端交入之 domain 實例(renderState、renderTwinRedirect);分身轉址頁之內建版型 twinRedirectBodyOf 在本檔,
 //   domain 以原名轉出並作為其 renderTwinRedirect 之預設。
 
@@ -12,10 +12,12 @@ import fs from 'fs'
 import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import { normalizeConcept, slugify, jsonClone as clone } from '../core/capturePackage.mjs'
+import { normalizeConcept, oneline, slugify, jsonClone as clone } from '../core/capturePackage.mjs'
+import { intakeLineOf, intakeStoresOf, lineLogOf, lineOf } from '../core/textSafe.mjs'
 import { mdText, readMd, writeMd } from '../core/summarizePackage.mjs'
-import { CORE_STATUS, twinsOf } from './conceptSelection.mjs'
+import { CORE_STATUS, isPrimaryCore, twinsOf } from './conceptSelection.mjs'
 import { createNoTopCache, saveNoTopCache } from './contentCache.mjs'
+import { clearDirty, dirtyFileOf, markDirty, readMdStrict, twinsDueOf } from './coreResume.mjs'
 import { checkInvariants, citedNotesOf, essenceNeedOf } from './coreState.mjs'
 import { ARCHIVE_TAGS, coreAuxDirs, coreStoreOf, mdHashOf } from './coreStore.mjs'
 import { NO_TOP_CACHE_FILE } from './extractFiles.mjs'
@@ -125,7 +127,7 @@ export function recordOf(s, o) {
         noteIds: [...(s.consumed || [])],
         version: s.version,
         rev: Math.max(Number(s.rev) || 0, Number.isFinite(prev?.rev) ? prev.rev : 0),
-        essence: String(essence).replace(/\s+/g, ' ').slice(0, 300),
+        essence: intakeLineOf(essence, 300),
         updatedAt: s.updatedAt || '',
         proposedAt: s.proposedAt || '',
         status: 'active',
@@ -182,7 +184,7 @@ export function renderOf(s, domain, env, id) {
     const last = (s.changelog || [])[s.changelog.length - 1]
     // 機制鍵(concept／slug／type／scope／version／note_count／notes／updated)由本段寫、不可被 domain 之 front 覆寫(鍵序維持機制鍵在前;終審 §3 D5i)
     const mech = {
-        concept: s.concept,
+        concept: lineOf(s.concept),
         slug: id,
         type: 'core',
         scope: s.scope || 'concept',
@@ -198,10 +200,10 @@ export function renderOf(s, domain, env, id) {
 
 /**
  * 以狀態重建投影(無 AI):dirty 標記 → 渲染雜湊回寫(本次渲染不在狀態所記者——版型改了、還原後首次重建——寫回狀態,CAS 以現 rev;否則下次一般落盤
- *   以舊雜湊比對而誤報手改)→ md(手改偵測)→ cores 記錄(高水位)→ 筆記 extractedAt → 清 dirty。對帳、dirty 補做、修復共用
+ *   以舊雜湊比對而誤報手改)→ md(手改偵測)→ cores 記錄(高水位)→ 筆記 extractedAt → 標記所載待併之分身 → 清 dirty。對帳、dirty 補做、修復共用
  *
  * @param {Object} o 輸入 { id, file, state, env, domain }
- * @returns {Promise} 回傳 Promise，resolve 回傳 { rec, state(回寫渲染雜湊者為寫出之狀態,rev 已＋1;否則原狀態) }
+ * @returns {Promise} 回傳 Promise，resolve 回傳 { rec, state(回寫渲染雜湊者為寫出之狀態,rev 已＋1;否則原狀態), twins(補併之分身數) }
  * @example
  * need test in nodejs.
  *
@@ -212,9 +214,8 @@ export async function writeProjections(o) {
     let state = o.state
     const rendered = renderOf(state, domain, env, id)
     const known = knownHashesOf(state, rendered)
-    const dirty = path.join(env.aux.dirty, id)
-    fs.mkdirSync(env.aux.dirty, { recursive: true })
-    fs.writeFileSync(dirty, env.at, 'utf8')
+    const due = twinsDueOf(env.aux, id, state.rev)
+    markDirty(env.aux, id, env.at)
     if (!(state.renderHashes || []).includes(rendered.hash)) state = env.store.save(id, { ...state, renderHashes: nextRenderHashes(state, rendered.hash) }, { expectRev: state.rev })
     const saved = env.store.guardManualEdit(file, known, env.stamp, env.aux.manual)
     if (saved) env.log.warn(`提煉手改另存[${state.concept}]：核心 md 與上次渲染不符，覆寫前已另存 ${saved.replace(/\\/g, '/')}`)
@@ -225,8 +226,50 @@ export async function writeProjections(o) {
     if (k >= 0) env.cores.splice(k, 1, rec)
     else env.cores.push(rec)
     await markExtracted(env.stores.notes, env.notesById, state.consumed || [], env.at)
-    fs.rmSync(dirty, { force: true })
-    return { rec, state }
+    return { rec, state, twins: await closeDirty(env, domain, rec, due) }
+}
+
+/**
+ * 先立投影未完成之標記再寫狀態(見檔頭【寫入順序】):存回之後、投影之前中斷者,狀態已可讀而記錄與 md 仍為另一版,沒有標記即無從察覺
+ *
+ * @param {Object} env 輸入本段環境
+ * @param {String} id 輸入核心 id
+ * @param {Function} write 輸入寫狀態之函數
+ * @returns {Object} 回傳寫出之狀態
+ * @throws {Error} 標記或狀態寫不進時拋出(標記只撤本次所立者;撤不掉者留著,下輪多補一次投影,不蓋掉原錯誤)
+ */
+function underMark(env, id, write) {
+    const undo = markDirty(env.aux, id, env.at)
+    try {
+        return write()
+    }
+    catch (e) {
+        undo()
+        throw e
+    }
+}
+
+/** 分身是否併到一半:md 已改為指向本核心之轉址頁而記錄未寫成 */
+function isHalfMerged(tw, rec) {
+    const front = readMd(tw.file)?.front
+    return front?.type === 'redirect' && front.mergedInto === rec.id
+}
+
+/**
+ * 投影完成後之收尾:前次提煉已提交而未併妥之分身先併(寫不進即拋,標記留著),才清標記。標記未載須併分身
+ *   而有分身併到一半者(較舊之版本所立之標記)同樣須併:只有提煉之落盤會併分身
+ *
+ * @param {Object} env 輸入本段環境
+ * @param {Object} domain 輸入提煉 domain
+ * @param {Object} rec 輸入核心記錄
+ * @param {Boolean} due 輸入標記是否載有待併之分身(本次寫入之前判定)
+ * @returns {Promise} 回傳 Promise，resolve 回傳補併之分身數
+ */
+async function closeDirty(env, domain, rec, due) {
+    const open = isPrimaryCore(rec, env.cores) && (due || twinsOf(env.cores, rec).some((c) => isHalfMerged(c, rec)))
+    const n = open ? await settleTwins(rec, env, domain) : 0
+    clearDirty(env.aux, rec.id)
+    return n
 }
 
 /**
@@ -249,7 +292,7 @@ export async function repairCore(env, domain, o) {
     const diskHash = fs.existsSync(o.file) ? mdHashOf(fs.readFileSync(o.file, 'utf8')) : ''
     const rendered = renderOf(state, domain, env, o.id)
     state.renderHashes = [...new Set([diskHash, rendered.hash].filter(Boolean))]
-    const written = env.store.save(o.id, state, { expectRev: null })
+    const written = underMark(env, o.id, () => env.store.save(o.id, state, { expectRev: null }))
     const wp = await writeProjections({ id: o.id, file: o.file, state: written, env, domain })
     return { state: wp.state, expectRev: wp.state.rev, moved: String(moved || '').replace(/\\/g, '/') }
 }
@@ -264,12 +307,37 @@ export async function repairCore(env, domain, o) {
  * // => # 甲
  */
 export function twinRedirectBodyOf(o) {
-    return `# ${o?.twin?.concept ?? ''}\n\n本概念已併入 [[${o?.into?.id ?? ''}]]（${o?.into?.concept ?? ''}）。合併前之內容已封存於 ${o?.archivedFile ?? ''}。`
+    return `# ${oneline(o?.twin?.concept, null)}\n\n本概念已併入 [[${o?.into?.id ?? ''}]]（${oneline(o?.into?.concept, null)}）。合併前之內容已封存於 ${o?.archivedFile ?? ''}。`
+}
+
+/**
+ * 分身之 md:檔在而讀不到者拋(不當成沒有:原文未封存即改記錄,便無從取回);讀得到而非合格之 md 者以空前言視之
+ *
+ * @param {String} file 輸入分身之 md 路徑
+ * @returns {Object|null} 回傳 { front, body };檔不在為 null
+ * @throws {Error} 檔在而讀不到時拋出
+ */
+function twinMdOf(file) {
+    const md = readMdStrict(file)
+    return md || (fs.existsSync(file) ? { front: {}, body: '' } : null)
+}
+
+/**
+ * 分身原文之封存路徑(前次併入中斷於寫記錄之前者,記錄未載而檔已在封存目錄):取最後一份
+ *
+ * @param {Object} env 輸入本段環境(取 aux)
+ * @param {String} id 輸入分身之核心 id
+ * @returns {String} 回傳路徑;無則 ''
+ */
+function mergedMdOf(env, id) {
+    if (!fs.existsSync(env.aux.archive)) return ''
+    const name = fs.readdirSync(env.aux.archive).filter((f) => f.startsWith(`${id}.md.${ARCHIVE_TAGS.merged}-`)).sort().pop()
+    return name ? path.join(env.aux.archive, name).replace(/\\/g, '/') : ''
 }
 
 /**
  * 主核心落盤後處理同 (scope, 鍵) 之分身:標 merged＋mergedInto → 原 md 封存並改寫轉址頁(已是轉址頁者不再包)→ 狀態檔封存;
- * 並補完先前中斷之分身(mergedInto＝本核心而 md 尚非轉址頁者)。冪等。轉址頁之本文取 domain.renderTwinRedirect(缺之即內建版型),
+ * 並補完先前中斷之分身(mergedInto＝本核心而 md 尚非轉址頁者);打掉重練尚未完成之分身不動。冪等。轉址頁之本文取 domain.renderTwinRedirect(缺之即內建版型),
  * 前言之機制鍵(type:'redirect'、concept、mergedInto)由本函數寫——冪等之判準(已是轉址頁者不再包)依之,不交 domain
  *
  * @param {Object} rec 輸入主核心記錄
@@ -283,17 +351,17 @@ export function twinRedirectBodyOf(o) {
  */
 export async function settleTwins(rec, env, domain) {
     const bodyOf = typeof domain?.renderTwinRedirect === 'function' ? domain.renderTwinRedirect : twinRedirectBodyOf
-    const twins = twinsOf(env.cores, rec)
+    const twins = twinsOf(env.cores, rec).filter((c) => !env.regenHeld?.hasId(c.id))
     const unfinished = env.cores.filter((c) => c.status === CORE_STATUS.merged && c.mergedInto === rec.id && readMd(c.file)?.front?.type !== 'redirect')
     let n = 0
     for (const tw of [...twins, ...unfinished]) {
-        const md = readMd(tw.file)
-        let archivedFile = tw.archivedFile || ''
+        const md = twinMdOf(tw.file)
+        let archivedFile = tw.archivedFile || mergedMdOf(env, tw.id)
         if (md && md.front?.type !== 'redirect') {
             archivedFile = path.join(env.aux.archive, `${tw.id}.md.${ARCHIVE_TAGS.merged}-${env.stamp}.md`).replace(/\\/g, '/')
             fs.mkdirSync(env.aux.archive, { recursive: true })
             fs.copyFileSync(tw.file, archivedFile)
-            writeMd(tw.file, { type: 'redirect', concept: tw.concept, mergedInto: rec.id }, String(bodyOf({ twin: tw, into: rec, archivedFile }) ?? ''))
+            writeMd(tw.file, { type: 'redirect', concept: lineOf(tw.concept), mergedInto: rec.id }, String(bodyOf({ twin: tw, into: rec, archivedFile }) ?? ''))
         }
         env.store.archive(tw.id, ARCHIVE_TAGS.merged, env.stamp)
         const merged = { ...tw, status: CORE_STATUS.merged, mergedInto: rec.id, mergedAt: tw.mergedAt || env.at, archivedFile }
@@ -346,17 +414,8 @@ export async function persistMechanical(env, domain, o) {
     const rendered = renderOf(state, domain, env, id)
     const known = knownHashesOf(state, rendered)
     state.renderHashes = nextRenderHashes(state, rendered.hash)
-    const dirty = path.join(env.aux.dirty, id)
-    fs.mkdirSync(env.aux.dirty, { recursive: true })
-    fs.writeFileSync(dirty, env.at, 'utf8')
-    let written
-    try {
-        written = env.store.save(id, state, { expectRev })
-    }
-    catch (e) {
-        fs.rmSync(dirty, { force: true })
-        throw e
-    }
+    const due = twinsDueOf(env.aux, id, expectRev ?? 0)
+    const written = underMark(env, id, () => env.store.save(id, state, { expectRev }))
     if (env.store.diskRev(id) !== written.rev) throw new Error('狀態寫入後即被他處改動（如 regenCore），不寫投影')
     const saved = env.store.guardManualEdit(file, known, env.stamp, env.aux.manual)
     if (saved) env.log.warn(`提煉手改另存[${state.concept}]：核心 md 與上次渲染不符，覆寫前已另存 ${saved.replace(/\\/g, '/')}`)
@@ -367,7 +426,7 @@ export async function persistMechanical(env, domain, o) {
     if (k >= 0) env.cores.splice(k, 1, rec)
     else env.cores.push(rec)
     await markExtracted(env.stores.notes, env.notesById, written.consumed || [], env.at)
-    fs.rmSync(dirty, { force: true })
+    await closeDirty(env, domain, rec, due)
     return written
 }
 
@@ -377,7 +436,8 @@ export async function persistMechanical(env, domain, o) {
  *
  * @param {Object} deps 輸入 { stores:{ notes, cores }, dirs, clock, log, domain(提煉 domain) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { write:(o:{ id, file, state, expectRev, before, touched })=>Promise(落盤後之狀態),
- *   restore:(o:{ id, file, state, expectRev })=>Promise(回退:寫回處置前之整份狀態,不驗不變式), derive:(state)=>state(落盤前之衍生,原地;
+ *   restore:(o:{ id, file, state, expectRev })=>Promise(回退:寫回處置前之整份狀態,不驗不變式),
+ *   redo:(o:{ id, file, state(磁碟現值) })=>Promise(補做前次中斷之投影〔dirty 標記在者〕;回傳現行狀態), derive:(state)=>state(落盤前之衍生,原地;
  *   回退判「已回到處置前」以之比對), store(核心狀態庫) }
  * @example
  * need test in nodejs.
@@ -385,16 +445,17 @@ export async function persistMechanical(env, domain, o) {
  * const writer = await coreWriterOf({ stores, dirs, clock, log, domain })
  */
 export async function coreWriterOf(deps) {
-    const { stores, dirs, clock, domain } = deps
+    const { dirs, clock, domain } = deps
+    const stores = intakeStoresOf(deps.stores)
     const aux = coreAuxDirs(dirs)
     const notes = await stores.notes.select()
-    const log = deps.log || { info: () => {}, warn: () => {}, error: () => {} }
+    const log = lineLogOf(deps.log || { info: () => {}, warn: () => {}, error: () => {} })
     const env = {
         notesById: new Map(notes.map((n) => [n.id, n])),
         aux,
         at: clock.iso8(),
         stamp: clock.stamp8(),
-        store: coreStoreOf(dirs),
+        store: coreStoreOf(dirs, { log }),
         log,
         stores,
         cores: await stores.cores.select(),
@@ -407,7 +468,14 @@ export async function coreWriterOf(deps) {
         saveNoTopCache(env, log)
         return out
     }
-    return { store: env.store, write: (o) => persist({ ...o, restore: false }), restore: (o) => persist({ ...o, restore: true }), derive: (state) => deriveCoreState(env, domain, state) }
+    // 前次寫入中斷於狀態寫入之後(dirty 標記仍在)者補其投影;標記不在者不動
+    const redo = async (o) => {
+        if (!fs.existsSync(dirtyFileOf(aux, o.id))) return o.state
+        const out = await writeProjections({ ...o, env, domain })
+        saveNoTopCache(env, log)
+        return out.state
+    }
+    return { store: env.store, write: (o) => persist({ ...o, restore: false }), restore: (o) => persist({ ...o, restore: true }), redo, derive: (state) => deriveCoreState(env, domain, state) }
 }
 
 /**

@@ -78,11 +78,13 @@ export const CORE_HOLD_OBJECT = EXTRACT_HOLD_OBJECTS.core
 
 /**
  * 某核心之待判中須隨「打掉重練」或「回退」結案者(未結 open 與已豁免 waived;以核心 id 為 oid 前綴之筆記層、爭議、主張待判,與以核心 id 為 oid 之核心待判;
- *   新核心沿用同一 id 而條目編號重新配發、回退後其後各版之條目不再存在——舊登錄與舊裁示不得作用於其後之條目);依登錄 id 排序。regenCore 與 rollbackCore 同讀此一份
+ *   新核心沿用同一 id 而條目編號重新配發、回退後其後各版之條目不再存在——舊登錄與舊裁示不得作用於其後之條目);依登錄 id 排序。regenCore 與 rollbackCore 同讀此一份,
+ *   且皆於寫入前呼叫:結案時逐筆單讀(resolveHold),故於此先逐筆讀一次——單筆讀不到者於寫入前即拋,不留半套
  *
- * @param {Object} holds 輸入待判集合(listHolds 所讀之集合)
+ * @param {Object} holds 輸入待判集合(listHolds 所讀之集合;取 select、get)
  * @param {String} coreId 輸入核心 id
  * @returns {Promise} 回傳 Promise，resolve 回傳待判登錄陣列(依 id 排序)
+ * @throws {Error} 列表或單筆讀取失敗時拋出
  * @example
  * need test in nodejs.
  *
@@ -92,7 +94,9 @@ export const CORE_HOLD_OBJECT = EXTRACT_HOLD_OBJECTS.core
 export async function coreHoldsToCloseOf(holds, coreId) {
     const perCore = new Set([EXTRACT_HOLD_OBJECTS.note, EXTRACT_HOLD_OBJECTS.dispute, EXTRACT_HOLD_OBJECTS.claim])
     const mine = (h) => (perCore.has(h.object) && String(h.oid).startsWith(itemOidOf(coreId, ''))) || (h.object === CORE_HOLD_OBJECT && h.oid === coreId)
-    return (await listHolds(holds)).filter((h) => (h.status === 'open' || h.status === 'waived') && mine(h)).sort((a, b) => (a.id < b.id ? -1 : 1))
+    const list = (await listHolds(holds)).filter((h) => (h.status === 'open' || h.status === 'waived') && mine(h)).sort((a, b) => (a.id < b.id ? -1 : 1))
+    for (const h of list) await holds.get(h.id)
+    return list
 }
 
 /** 落盤失敗時撤銷本次新登錄之處置方式(先記後寫之補償:登錄前無記錄者結案;有者寫回前像,不經結案) */
@@ -116,6 +120,7 @@ export const EXTRACT_API_HINT = Object.freeze({
     dangling: '以關聯套件之 deleteNote 明示刪除或 restoreNote 還原',
     regenDirs: '同每輪依賴之 dirs：核心狀態檔與封存目錄由此取得',
     revive: '使用者複核後以 reviveClaims（opt.by、opt.ruling）還原',
+    lockLeft: '鎖檔於本行程結束或逾陳舊期限前仍擋住他行程之管線（各輪略過）',
 })
 
 /**

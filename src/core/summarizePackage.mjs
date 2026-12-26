@@ -12,7 +12,7 @@
 
 export {
     // ── ① 筆記 md:讀寫、章節 ──
-    readMd, writeMd, mdText, sectionOf, dropSection,
+    readMd, writeMd, mdText, sectionBodyOf, dropSection,
     // ── ② 筆記之內容章材料、原文之發布時間、證據說明;版型之章名(分節摘要之章取之,不另寫字面)──
     noteMaterialText, publishedOf, evidenceNoteOf, NOTE_SECTION_TITLES,
     // ── ④ 判定小組(裁定字樣、未成立原因之字樣表、席位、單頁執行器;設定面:席位之 schema、小組之組成、同家之警告、席位表之列)──
@@ -25,5 +25,5 @@ export {
     // ── ⑦ 詞彙(摘要之鍵之預設、解析與子集)與證據規則(caveats 之讀法、自承無最高證據等級之要件之判定)──
     resolveSummarizeVocab, pickSummarizeVocab, SUMMARIZE_VOCAB_DEFAULT, evidenceCaveatsOf, noTopEvidenceOf,
     // ── ⑧ AI 調度層之設定段之預設(抓取套件之 ai 段＋健康降序;本套件不讀 parallel)、筆記進料上界之形狀(容量警告 extractWarningsOf 之 inflow 之判準)──
-    SUMMARIZE_AI_DEFAULT, notesInflowProblem,
+    SUMMARIZE_AI_DEFAULT, notesInflowProblem
 } from 'w-knowledge-summarize/src/WKnowledgeSummarize.mjs'

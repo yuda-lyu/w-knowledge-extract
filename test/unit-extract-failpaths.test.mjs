@@ -17,7 +17,7 @@
 //   ⑨步 × 到點:stages/extractStage.mjs 檔頭【時間預算】與【失敗帳】(時間預算截止只記 lastTriedAt)、stages/extractSteps.mjs NO_FAIL_HALTS、
 //     stages/extractChain.mjs mwPass 之註解(MODES 之專步不動 tries)
 //   ⑩失敗帳寫入失敗:stages/extractSteps.mjs finish() 之註解、logContract.mjs EXTRACT_LOG_MUST_SEE(帳檔寫入失敗)
-// 注入手法:狀態檔或帳檔之路徑以目錄占用(讀寫失敗)、集合之替身(spread 既有記憶體集合後覆寫 replace)、AI 替身之回覆函數內於本輪中途建目錄;皆不改 fs 之方法
+// 注入手法:狀態檔或帳檔之路徑以目錄占用(讀寫失敗)、集合之替身(spread 既有記憶體集合後覆寫 replace)、AI 替身之回覆函數內於本輪中途建目錄;不改 fs 之方法(唯「標記刪不掉」以 withStuckDirty 只擋標記夾內之刪除,用畢還原)
 // 執行:自套件根 node <mocha> test/unit-extract-failpaths.test.mjs(暫存 test/_tmp/extract-failpaths-<pid>,測完即刪;AI 為替身)
 
 import assert from 'node:assert/strict'
@@ -25,21 +25,25 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
 import {
-    mkEnvIn, runStage, scriptAi, fixedClock, has, readState, ledgerOf, draftAll, codesIn, ANN, doubtOn, addNotes, noteRow, writeNote,
+    mkEnvIn, runStage, scriptAi, fixedClock, has, readState, ledgerOf, draftAll, codesIn, ANN, doubtOn, addNotes, noteRow, writeNote
 } from './tools/extractKit.mjs'
 import { DELETION_FILES } from './tools/relateForTest.mjs'
 import { QUANT_RULE } from './tools/summarizeForTest.mjs'
 import { QUANT_VOCAB } from './tools/quantVocab.mjs'
-import { slugify, putHold } from '../src/core/capturePackage.mjs'
+import { defineMw, slugify, putHold } from '../src/core/capturePackage.mjs'
 import { readMd, writeMd } from '../src/core/summarizePackage.mjs'
 import { emptyState } from '../src/stores/coreState.mjs'
-import { createCoreStore } from '../src/stores/coreStore.mjs'
+import { coreWriterOf } from '../src/stores/coreProjection.mjs'
+import { coreAuxDirs, coreStoreOf, createCoreStore } from '../src/stores/coreStore.mjs'
+import { redoDirtyProjections } from '../src/stages/extractMaintain.mjs'
 import { coreLedgerKeyOf } from '../src/stores/extractLedger.mjs'
-import { ATTEMPTS_FILE, CONTENT_CACHE_FILE, NO_TOP_CACHE_FILE, EDGE_SEEN_FILE, IMPACT_LEDGER_FILE, REBASELINE_FILE } from '../src/stores/extractFiles.mjs'
+import { ATTEMPTS_FILE, CONTENT_CACHE_FILE, NO_TOP_CACHE_FILE, EDGE_SEEN_FILE, IMPACT_LEDGER_FILE, REBASELINE_FILE, REGEN_FILE } from '../src/stores/extractFiles.mjs'
 import { requestRebaseline } from '../src/stores/rebaseline.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { SYNONYM_LEDGER_KEY } from '../src/stages/synonymStep.mjs'
 import { reviveClaims } from '../src/ops/reviveClaims.mjs'
+import { regenCore } from '../src/ops/regenCore.mjs'
+import { rollbackCore, ROLLBACK_REFUSED } from '../src/ops/rollbackCore.mjs'
 import { EXTRACT_LOG_MUST_SEE } from '../src/logContract.mjs'
 
 let TMP = ''
@@ -59,6 +63,40 @@ const notesOf = (prefix, concept, n = 3) => Array.from({ length: n }, (_, i) => 
 const stateFileOf = (env, id) => `${env.dirs.coreState}/${id}.state.json`
 /** 讀檔(utf8) */
 const textOf = (file) => fs.readFileSync(file, 'utf8')
+/** 投影未完成之標記(核心 id;排序) */
+const dirtyOf = (env) => (fs.existsSync(`${env.dirs.state}/core/dirty`) ? fs.readdirSync(`${env.dirs.state}/core/dirty`).sort() : [])
+/** 某集合之某方法改為拋錯之環境(其餘照常;when 未給即每次皆拋) */
+const failing = (stores, coll, method, message, when = () => true) => ({
+    ...stores,
+    [coll]: {
+        ...stores[coll],
+        [method]: async (...a) => {
+            if (when(...a)) throw new Error(message)
+            return stores[coll][method](...a)
+        },
+    },
+})
+/** 執行 fn 之期間,投影未完成之標記刪不掉(被他行程占用;其餘檔案照常) */
+const withStuckDirty = async (fn) => {
+    const real = { rmSync: fs.rmSync, unlinkSync: fs.unlinkSync }
+    for (const [k, f] of Object.entries(real)) {
+        fs[k] = (file, ...a) => {
+            if (/[\\/]core[\\/]dirty[\\/]/.test(String(file))) throw Object.assign(new Error('EPERM: 標記被占用'), { code: 'EPERM' })
+            return f(file, ...a)
+        }
+    }
+    try {
+        return await fn()
+    }
+    finally {
+        Object.assign(fs, real)
+    }
+}
+/** 寫入時驗每一個字串皆無半個字元之集合(真集合 LMDB 之行為:不收者整筆寫不進) */
+const strictStores = (stores) => {
+    const bad = (v) => (typeof v === 'string' ? !v.isWellFormed() : !!v && typeof v === 'object' && Object.entries(v).some(([k, x]) => !k.isWellFormed() || bad(x)))
+    return ['holds', 'checks', 'cores'].reduce((s, k) => failing(s, k, 'replace', 'string contains lone surrogate', (row) => bad(row)), stores)
+}
 /** 唯一之核心記錄 */
 const coreRec = async (env) => (await env.stores.cores.select())[0]
 /** 概念之失敗帳鍵 */
@@ -71,10 +109,12 @@ const panelSeats = (env) => {
 const slash = (p) => String(p).replace(/\\/g, '/')
 
 /** 存量覆核替身:依斷言開頭回裁決(by:{ 開頭: 裁決 });其餘 supported */
-const stockCk = (by = {}) => (p) => ({ checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
-    const hit = Object.keys(by).find((k) => m[2].startsWith(k))
-    return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
-}) })
+const stockCk = (by = {}) => (p) => ({
+    checks: [...p.matchAll(/^--- 第(\d+)項（.+?）---\n斷言：(.+)$/gm)].map((m) => {
+        const hit = Object.keys(by).find((k) => m[2].startsWith(k))
+        return { index: Number(m[1]), verdict: hit ? by[hit] : 'supported', reason: '出處之內容與斷言之關係說明' }
+    })
+})
 /** 爭議覆核替身:每項回 v */
 const disputeCk = (v) => (p) => ({ checks: [...p.matchAll(/^--- 第(\d+)項 ---$/gm)].map((m) => ({ index: Number(m[1]), ...v })) })
 const OPPOSED = { verdict: 'opposed', reason: '一方說需要預熱一方說可省略' }
@@ -391,7 +431,15 @@ describe('unit-extract-failpaths', function() {
         const flag = requestRebaseline(env.dirs, '2026-10-01T18:00:00+08:00', ['g1'])
         assert.equal(slash(flag), slash(`${env.dirs.state}/${REBASELINE_FILE}`), '前提:名單檔之位置')
         const dom = env.domains.extract
-        env.domains.extract = { ...dom, evidence: { ...dom.evidence, apply: (s, m) => { dom.evidence.apply(s, m); s.claims[0].text = '外掛改寫之文字' } } }
+        env.domains.extract = {
+            ...dom,
+            evidence: {
+                ...dom.evidence,
+                apply: (s, m) => {
+                    dom.evidence.apply(s, m); s.claims[0].text = '外掛改寫之文字'
+                }
+            }
+        }
         const r1 = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
         // EXT-18「逐核心 try/catch(WARN「提煉維護失敗[概念]」MUST_SEE)」(前提:本案之維護失敗確實發生)
         assert.ok(has(r1.log, new RegExp(`^WARN 提煉維護失敗\\[${concept}\\]：不變式違反（維護寫入，未落盤）`)), r1.log.lines.join('\n'))
@@ -504,6 +552,86 @@ describe('unit-extract-failpaths', function() {
         assert.deepEqual(keys.map((k) => ledgerOf(env, k)?.tries), [2, 2])
     })
 
+    // ══════════════════════════ 半個字元之入庫(EXT-42) ══════════════════════════
+
+    it('模型之裁決理由、起草之文字自帶半個字元:檢核紀錄、待判、狀態與記錄皆寫得進(補為替代字元),該輪照常完成', async function () {
+        const env = mkEnv(notesOf('u', '半字概念'))
+        env.stores = strictStores(env.stores)
+        panelSeats(env)
+        const broken = (p) => {
+            const out = draftAll(p)
+            return { ...out, ops: out.ops.map((op) => (op.op === 'add' ? { ...op, critique: '銳評\ud83d' } : op)) }
+        }
+        await runStage(env, scriptAi({ draft: broken }), {}, { clock: fixedClock('2026-10-01') })
+        const rec = await coreRec(env)
+        assert.equal(readState(env, rec.id).claims[0].critique, '銳評\u{FFFD}')
+        env.settings.extract.standards.supportStock.perRun = 10
+        // 席一、席二:一條受支持、一條判不受支持、一條兩席不一(→ 第三席亦不成 → 待判)
+        const reason = '出處之內容與斷言之關係說明\ud83d'
+        const ck = (by) => (p) => ({ checks: stockCk(by)(p).checks.map((x) => ({ ...x, reason })) })
+        const { report, log } = await runStage(env, scriptAi({ ck1: ck({ '主張 u2': 'insufficient', '主張 u3': 'insufficient' }), ck2: ck({ '主張 u2': 'contradicted' }), ck3: ck({ '主張 u3': 'overclaim' }) }), {}, { clock: fixedClock('2026-10-02') })
+        assert.deepEqual([report.detail.failed, log.lines.filter((l) => /surrogate/.test(l))], [0, []], log.lines.join('\n'))
+        const rows = await env.stores.checks.select()
+        assert.ok(rows.some((r) => /\u{FFFD}/u.test(r.results?.ES9?.reason || '')), JSON.stringify(rows))
+    })
+
+    it('既有狀態檔帶半個字元(他處寫入):載入即補正,維護之投影與記錄寫得進', async function () {
+        const env = mkEnv(notesOf('w', '舊半字'))
+        await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+        const rec = await coreRec(env)
+        const s = readState(env, rec.id)
+        s.essence.text = '本質\ud83d'
+        s.claims[0].facet = '面\udc00向'
+        fs.writeFileSync(stateFileOf(env, rec.id), JSON.stringify(s), 'utf8')
+        env.stores = strictStores(env.stores)
+        await env.stores.notes.patch('w1', { title: 'w1 新標題' })
+        const { report, log } = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
+        assert.equal(report.detail.maintainFailed, 0, log.lines.join('\n'))
+        assert.match((await coreRec(env)).essence, /本質\u{FFFD}$/u)
+        assert.match(textOf(rec.file), /^### 面\u{FFFD}向$/mu)
+    })
+
+    it('集合內既有之列帶半個字元(他處寫入):提煉段之清掃結案寫得進(補為替代字元)', async function () {
+        const env = mkEnv(notesOf('x', '清掃半字'))
+        const h = await putHold(env.stores.holds, { object: 'claim', oid: 'gone:C1', std: 'ES9', reason: '相關之未結待判', next: 'n', owner: 'user' }, AT)
+        const id = h?.id || 'claim:gone:C1:ES9'
+        await env.stores.holds.replace({ ...await env.stores.holds.get(id), reason: '未結\ud83d待判' })
+        env.stores = strictStores(env.stores)
+        const { report } = await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-02') })
+        assert.equal(report.detail.holdsSwept, 1)
+        const after = await env.stores.holds.get(id)
+        assert.deepEqual([after.status, after.reason], ['resolved', '未結\u{FFFD}待判'])
+    })
+
+    it('核心寫入器(coreWriterOf)直接使用者:概念名含換行與半個字元 → 告警仍為一列、記錄寫得進', async function () {
+        const env = mkEnv(notesOf('k', '寫入器'))
+        await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+        const rec = await coreRec(env)
+        fs.appendFileSync(rec.file, '\n手改之一行\n', 'utf8')
+        fs.mkdirSync(`${env.dirs.state}/core/dirty`, { recursive: true })
+        fs.writeFileSync(`${env.dirs.state}/core/dirty/${rec.id}`, 'x', 'utf8')
+        const lines = []
+        const writer = await coreWriterOf({ stores: strictStores(env.stores), dirs: env.dirs, clock: fixedClock('2026-10-02'), domain: env.domains.extract, log: { info: () => {}, warn: (m) => lines.push(m), error: () => {} } })
+        await writer.redo({ id: rec.id, file: rec.file, state: { ...readState(env, rec.id), concept: '寫\n入\ud83d器' } })
+        assert.equal(lines.length, 1, JSON.stringify(lines))
+        assert.match(lines[0], /^提煉手改另存\[寫 入.+器\]：[^\r\n]+\.manual\.txt$/)
+        assert.deepEqual([(await coreRec(env)).concept, dirtyOf(env)], ['寫\n入\u{FFFD}器', []])
+    })
+
+    it('核心寫入器(coreWriterOf)之回退:寫回所給之整份狀態(版號與沿革倒退者不為不變式所拒),回傳落盤後之狀態', async function () {
+        const env = mkEnv(notesOf('q', '寫回'))
+        await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+        const old = readState(env, (await coreRec(env)).id)
+        await addNotes(env, ['q4', 'q5', 'q6'], ['寫回'])
+        await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-02') })
+        const { id, file, rev, version } = await coreRec(env)
+        const writer = await coreWriterOf({ stores: env.stores, dirs: env.dirs, clock: fixedClock('2026-10-03'), domain: env.domains.extract })
+        const back = await writer.restore({ id, file, state: structuredClone(old), expectRev: rev })
+        assert.deepEqual([version, back.version, back.rev, back.claims.length], [2, 1, rev + 1, old.claims.length])
+        assert.deepEqual(readState(env, id).claims, old.claims)
+        assert.equal((await coreRec(env)).version, 1)
+    })
+
     // ══════════════════════════ ⑦ 還原撤回之中斷 ══════════════════════════
 
     it('⑦reviveClaims 落盤之 CAS 衝突(裁示紀錄寫入時狀態檔被他處改動):拋錯、未落盤(主張仍為撤回、md 不動)、裁示紀錄已寫、待判不動;重跑即續作', async function () {
@@ -524,7 +652,7 @@ describe('unit-extract-failpaths', function() {
         // 「未落盤」:磁碟為他處之內容(rev＋5)、主張仍為撤回、版本不變;md 不動
         const now = JSON.parse(textOf(file))
         assert.deepEqual([now.rev, now.version, now.claims.find((c) => c.id === q2.id).status], [before.rev + 5, before.version, 'retracted'])
-        assert.equal(textOf(rec.file), mdBefore)
+        assert.deepEqual([textOf(rec.file), dirtyOf(env)], [mdBefore, []], '狀態未寫者不留投影未完成之標記')
         // 「裁示紀錄已寫」(③序:先寫裁示紀錄 → 落盤 → 結案)
         const chk = await env.stores.checks.get(key)
         assert.deepEqual([chk.results.ES9.status, chk.results.ES9.seats], ['pass', 'user'])
@@ -534,6 +662,60 @@ describe('unit-extract-failpaths', function() {
         const again = await reviveClaims(deps, opt)
         assert.deepEqual([again.ok, again.revived, again.holdsResolved, again.errors], [true, [q2.id], [`${key}:ES9`], []])
         assert.equal(readState(env, rec.id).claims.find((c) => c.id === q2.id).status, 'active')
+    })
+
+    it('⑦reviveClaims 落盤衝突而標記又刪不掉:所拋者仍為落盤之錯誤(不為刪除之錯誤所蓋)', async function () {
+        const { env, file, deps, opt } = await seedRetracted('還原衝突二')
+        const checks = {
+            ...env.stores.checks,
+            replace: async (r) => {
+                await env.stores.checks.replace(r)
+                const s = JSON.parse(textOf(file))
+                fs.writeFileSync(file, JSON.stringify({ ...s, rev: s.rev + 5 }), 'utf8')
+            },
+        }
+        await withStuckDirty(() => assert.rejects(() => reviveClaims({ ...deps, stores: { ...env.stores, checks } }, opt), /核心狀態已被他處改動/))
+    })
+
+    it('⑦一般提煉之落盤衝突:狀態未寫,標記隨之撤除', async function () {
+        const env = mkEnv(notesOf('t', '落盤撤標'))
+        await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+        const file = stateFileOf(env, (await coreRec(env)).id)
+        await addNotes(env, ['t4', 't5', 't6'], ['落盤撤標'])
+        const intruder = defineMw({
+            name: 'intruder',
+            handle: async (msg, ctx, next) => {
+                const s = JSON.parse(textOf(file))
+                fs.writeFileSync(file, JSON.stringify({ ...s, rev: s.rev + 5 }), 'utf8')
+                return next(msg)
+            },
+        })
+        const { log } = await runStage(env, scriptAi({ draft: draftAll }), { tap: { renderState: { after: [intruder] } } }, { clock: fixedClock('2026-10-02') })
+        assert.ok(has(log, /^ERROR 提煉\[落盤撤標\]：核心狀態已被他處改動/), log.lines.join('\n'))
+        assert.deepEqual(dirtyOf(env), [])
+    })
+
+    it('⑦一般提煉之落盤衝突而標記又刪不掉:照計一次失敗(tries＋1、原因為落盤衝突)、ERROR 寫明原因;下輪照常補好', async function () {
+        const env = mkEnv(notesOf('s', '落盤衝突'))
+        const at = (d) => ({ clock: fixedClock(`2026-10-0${d}`) })
+        await runStage(env, scriptAi({ draft: draftAll }), {}, at(1))
+        const rec = await coreRec(env)
+        await addNotes(env, ['s4', 's5', 's6'], ['落盤衝突'])
+        const file = stateFileOf(env, rec.id)
+        const intruder = defineMw({
+            name: 'intruder',
+            handle: async (msg, ctx, next) => {
+                const s = JSON.parse(textOf(file))
+                fs.writeFileSync(file, JSON.stringify({ ...s, rev: s.rev + 5 }), 'utf8')
+                return next(msg)
+            },
+        })
+        const { log } = await withStuckDirty(() => runStage(env, scriptAi({ draft: draftAll }), { tap: { renderState: { after: [intruder] } } }, at(2)))
+        assert.ok(has(log, /^ERROR 提煉\[落盤衝突\]：核心狀態已被他處改動/), log.lines.join('\n'))
+        const led = ledgerOf(env, lkey('落盤衝突'))
+        assert.deepEqual([led.tries, /核心狀態已被他處改動/.test(led.lastError), dirtyOf(env)], [1, true, [rec.id]])
+        await runStage(env, scriptAi({ draft: draftAll }), {}, at(3))
+        assert.deepEqual([dirtyOf(env), (await coreRec(env)).version, readState(env, rec.id).version], [[], 2, 2])
     })
 
     it('⑦reviveClaims 落盤成功後結案待判失敗(半套;待判之集合寫入拋錯):主張已還原落盤、待判仍開;重跑 → resumed(只結案待判、不再落盤)', async function () {
@@ -557,10 +739,275 @@ describe('unit-extract-failpaths', function() {
         assert.deepEqual([c1.status, c1.history.at(-1).op], ['active', 'revive'])
         assert.equal((await env.stores.holds.get(`${key}:ES9`)).status, 'open')
         // 「可續作:主張已 active 而檢核紀錄之席位為 user(前次於落盤後、結案前中斷)者跳過寫入、只結案待判」
-        const re = await reviveClaims(deps, opt)
+        // 投影已完成(標記不在)者不重寫 md 與記錄
+        const re = await reviveClaims({ ...deps, stores: failing(env.stores, 'cores', 'replace', '不應重寫記錄') }, opt)
         assert.deepEqual([re.ok, re.revived, re.resumed, re.holdsResolved, re.errors], [true, [], [q2.id], [`${key}:ES9`], []])
         assert.equal(readState(env, rec.id).rev, s1.rev, '續作不落盤')
         assert.equal((await env.stores.holds.get(`${key}:ES9`)).status, 'resolved')
+    })
+
+    it('⑦reviveClaims 讀未結待判失敗:於任何寫入前拋出(裁示紀錄未寫、狀態不變、待判仍開);重跑即照常還原', async function () {
+        const { env, file, key, deps, opt, q2 } = await seedRetracted('還原讀待判')
+        const before = textOf(file)
+        const checksBefore = await env.stores.checks.get(key)
+        await assert.rejects(() => reviveClaims({ ...deps, stores: failing(env.stores, 'holds', 'get', '注入：待判讀不到') }, opt), /注入：待判讀不到/)
+        // 集合未給或缺方法者亦於此之前拋出
+        for (const stores of [undefined, { ...env.stores, cores: undefined }, { ...env.stores, notes: {} }]) await assert.rejects(() => reviveClaims({ ...deps, stores }, opt), /需要 deps\.stores 之 notes、cores 集合/)
+        assert.deepEqual([textOf(file), await env.stores.checks.get(key), (await env.stores.holds.get(`${key}:ES9`)).status], [before, checksBefore, 'open'])
+        const again = await reviveClaims(deps, opt)
+        assert.deepEqual([again.ok, again.revived, again.holdsResolved, again.errors], [true, [q2.id], [`${key}:ES9`], []])
+    })
+
+    it('⑦reviveClaims 狀態已寫而投影失敗(記錄寫不進):標記留存、待判仍開;重跑即補投影(md 與記錄同狀態)、結案待判,不再落盤', async function () {
+        const { env, rec, q2, key, deps, opt } = await seedRetracted('還原投影')
+        await assert.rejects(() => reviveClaims({ ...deps, stores: failing(env.stores, 'cores', 'replace', '注入：記錄寫不進') }, opt), /注入：記錄寫不進/)
+        const s1 = readState(env, rec.id)
+        assert.equal(s1.claims.find((c) => c.id === q2.id).status, 'active')
+        assert.deepEqual([dirtyOf(env), (await env.stores.holds.get(`${key}:ES9`)).status, (await coreRec(env)).version < s1.version], [[rec.id], 'open', true])
+        const again = await reviveClaims(deps, opt)
+        assert.deepEqual([again.ok, again.revived, again.resumed, again.holdsResolved, again.version], [true, [], [q2.id], [`${key}:ES9`], s1.version])
+        assert.deepEqual([dirtyOf(env), (await coreRec(env)).version, readState(env, rec.id).version], [[], s1.version, s1.version])
+        assert.match(textOf(rec.file), new RegExp(`〔${q2.id}〕主張 q2`))
+    })
+
+    it('⑦使用者裁示含半個字元者:裁示紀錄、待判、狀態皆寫得進(補為替代字元)', async function () {
+        const { env, rec, q2, key, deps, opt } = await seedRetracted('還原半字')
+        const r = await reviveClaims({ ...deps, stores: strictStores(env.stores) }, { ...opt, by: '王\ud83d', ruling: '原文\ud83d即載' })
+        assert.deepEqual([r.ok, r.revived, r.errors], [true, [q2.id], []])
+        assert.match((await env.stores.checks.get(key)).results.ES9.reason, /裁示者 王\u{FFFD}：原文\u{FFFD}即載/u)
+        const hold = await env.stores.holds.get(`${key}:ES9`)
+        assert.equal(hold.status, 'resolved')
+        assert.match(hold.how, /^使用者以 reviveClaims 還原（撤回理由 .+）——裁示者 王\u{FFFD}：原文\u{FFFD}即載；/u)
+        // 直接看檔(載入時會再補正,由載入者看不出寫入之內容):JSON 內半個字元以跳脫碼表示
+        assert.match(textOf(stateFileOf(env, rec.id)), /王\u{FFFD}/u)
+        assert.doesNotMatch(textOf(stateFileOf(env, rec.id)), /\\ud[89a-f]/i)
+    })
+
+    it('⑦還原:記錄未帶檔案路徑者,md 寫至核心目錄之預設檔名,記錄隨之補上', async function () {
+        const { env, rec, q2, deps, opt } = await seedRetracted('還原無路徑')
+        await env.stores.cores.replace({ ...await coreRec(env), file: '' })
+        fs.rmSync(rec.file)
+        assert.deepEqual((await reviveClaims(deps, opt)).revived, [q2.id])
+        assert.equal(slash((await coreRec(env)).file), slash(rec.file))
+        assert.match(textOf(rec.file), new RegExp(`〔${q2.id}〕主張 q2`))
+    })
+
+    it('⑦還原:既有待判之列帶半個字元者結案寫得進;裁示者含換行者,日誌仍為一列', async function () {
+        const { env, q2, key, deps, opt } = await seedRetracted('還原舊列')
+        const id = `${key}:ES9`
+        await env.stores.holds.replace({ ...await env.stores.holds.get(id), reason: '未結\ud83d待判' })
+        const lines = []
+        const put = (m) => {
+            lines.push(m)
+        }
+        const r = await reviveClaims({ ...deps, stores: strictStores(env.stores), log: { info: put, warn: put, error: put } }, { ...opt, by: '王\n小明' })
+        assert.deepEqual([r.ok, r.revived, r.holdsResolved], [true, [q2.id], [id]])
+        assert.equal((await env.stores.holds.get(id)).reason, '未結\u{FFFD}待判')
+        assert.deepEqual(lines.filter((l) => /^提煉還原/.test(l)), [`提煉還原[還原舊列]：〔${q2.id}〕撤回已還原（使用者裁示：王 小明）`])
+        assert.deepEqual(lines.filter((l) => /[\r\n]/.test(l)), [])
+    })
+
+    it('⑦還原:裁示者與裁示內容含換行者,裁示紀錄、待判之處置方式、狀態檔皆為單行', async function () {
+        const { env, rec, q2, key, deps, opt } = await seedRetracted('還原換行')
+        const r = await reviveClaims(deps, { ...opt, by: '王\n小明', ruling: '原文\r\n# 第二段\u2028即載' })
+        assert.deepEqual([r.ok, r.revived, r.errors], [true, [q2.id], []])
+        const said = /裁示者 王 小明：原文 # 第二段 即載/
+        const kept = [(await env.stores.checks.get(key)).results.ES9.reason, (await env.stores.holds.get(`${key}:ES9`)).how]
+        for (const x of kept) {
+            assert.match(x, said)
+            assert.doesNotMatch(x, /[\r\n\u2028]/)
+        }
+        const state = textOf(stateFileOf(env, rec.id))
+        assert.match(state, /王 小明/)
+        assert.match(state, /原文 # 第二段 即載/)
+        assert.doesNotMatch(state, /王\\n|原文\\r|第二段\u2028/)
+    })
+
+    describe('⑦回退(rollbackCore)之中斷與續作', function () {
+        const concept = '回退中斷'
+
+        /** 兩輪(v1、v2)之核心,另有兩則未結待判 */
+        const seedV2 = async () => {
+            const env = mkEnv(notesOf('b', concept))
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const md1 = textOf((await coreRec(env)).file)
+            await addNotes(env, ['b4', 'b5', 'b6'], [concept])
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-02') })
+            const rec = await coreRec(env)
+            assert.deepEqual([rec.version, readState(env, rec.id).version], [2, 2], '前提:現為 v2')
+            // C2 與回退同一時刻登錄:仍屬回退前之條目,續作時一併結案
+            for (const [c, at] of [['C1', '2026-10-02T12:00:00+08:00'], ['C2', '2026-10-05T00:00:00+08:00']]) await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${c}`, std: 'ES9', reason: '未結待判', next: 'n', owner: 'user' }, at)
+            const opt = { dirs: env.dirs, domain: env.domains.extract, clock: fixedClock('2026-10-05') }
+            const all = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true, withFileTypes: true }).filter((x) => x.isFile()).map((x) => [x.name, textOf(path.join(x.parentPath, x.name))]).sort() : [])
+            /** 狀態夾、核心夾、記錄、待判之全貌 */
+            const image = async () => JSON.stringify([all(env.dirs.coreState), all(`${env.dirs.state}/core`), all(env.dirs.core), await env.stores.cores.select(), await env.stores.holds.select()])
+            const openHolds = async () => (await env.stores.holds.select()).filter((h) => h.status === 'open').map((h) => h.id).sort()
+            const ids = ['C1', 'C2'].map((c) => `claim:${rec.id}:${c}:ES9`)
+            return { env, rec, md1, opt, image, openHolds, ids }
+        }
+
+        /** 未留下回退之封存複本 */
+        const noSnap = (env) => !fs.existsSync(`${env.dirs.state}/core/archive`) || fs.readdirSync(`${env.dirs.state}/core/archive`).every((f) => !/rollback/.test(f))
+
+        it('執行者含半個字元者:回退之狀態檔與待判、重練之意圖檔皆已補為替代字元(直接看檔)', async () => {
+            const { env, rec, opt, ids } = await seedV2()
+            const by = '王\ud83d'
+            const stateText = () => textOf(stateFileOf(env, rec.id))
+            const r = await rollbackCore(strictStores(env.stores), concept, { ...opt, toVersion: 1, by })
+            assert.deepEqual([r.ok, r.holdsResolved.length], [true, 2])
+            assert.match(stateText(), /王\u{FFFD}/u)
+            assert.doesNotMatch(stateText(), /\\ud[89a-f]/i)
+            for (const id of ids) assert.match((await env.stores.holds.get(id)).how, /執行者 王\u{FFFD}）：核心已自 v2 回退至 v1，/u)
+            assert.equal((await regenCore(strictStores(env.stores), concept, { ...opt, by })).ok, true)
+            const intents = textOf(`${env.dirs.state}/${REGEN_FILE}`)
+            assert.match(intents, /王\u{FFFD}/u)
+            assert.doesNotMatch(intents, /\\ud[89a-f]/i)
+        })
+
+        it('重練意圖檔損壞者:照常重練,回傳之訊息寫明其損壞與隔離', async () => {
+            const { env, opt } = await seedV2()
+            fs.writeFileSync(`${env.dirs.state}/${REGEN_FILE}`, '{壞', 'utf8')
+            const r = await regenCore(env.stores, concept, opt)
+            assert.equal(r.ok, true)
+            assert.equal(r.messages.filter((m) => m.includes(`：${REGEN_FILE}（`) && /，已隔離為 [^\r\n]+；/.test(m)).length, 1, r.messages.join('\n'))
+        })
+
+        it('既有待判之列帶半個字元者:回退與重練之結案皆寫得進(補為替代字元)', async () => {
+            const { env, opt, ids, rec } = await seedV2()
+            const spoil = async (id) => env.stores.holds.replace({ ...await env.stores.holds.get(id), reason: '未結\ud83d待判' })
+            await spoil(ids[0])
+            const r = await rollbackCore(strictStores(env.stores), concept, { ...opt, toVersion: 1 })
+            assert.deepEqual([r.ok, r.holdsResolved.length], [true, 2])
+            await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:C3`, std: 'ES9', reason: '未結待判', next: 'n', owner: 'user' }, '2026-10-06T12:00:00+08:00')
+            const c3 = `claim:${rec.id}:C3:ES9`
+            await spoil(c3)
+            assert.deepEqual((await regenCore(strictStores(env.stores), concept, opt)).holdsResolved, [c3])
+            for (const id of [ids[0], c3]) assert.equal((await env.stores.holds.get(id)).reason, '未結\u{FFFD}待判')
+        })
+
+        it('概念名含換行者:回退時手改另存之說明仍為一列', async () => {
+            const { env, rec, opt } = await seedV2()
+            for (const f of [stateFileOf(env, rec.id), `${env.dirs.state}/core/prev/${rec.id}.state.prev.json`]) fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(textOf(f)), concept: '回退\n中斷' }), 'utf8')
+            fs.appendFileSync(rec.file, '\n手改之一行\n', 'utf8')
+            const r = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+            assert.equal(r.ok, true)
+            assert.match(r.messages.find((m) => /提煉手改另存/.test(m)) || '', /^提煉手改另存\[回退 中斷\]：[^\r\n]+\.manual\.txt$/)
+        })
+
+        it('讀材料失敗(筆記集合讀不到、版型拋錯):於任何寫入前拋出,什麼都沒改;重跑同一指令即成功', async () => {
+            const { env, rec, md1, opt, image } = await seedV2()
+            const before = await image()
+            await assert.rejects(() => rollbackCore(failing(env.stores, 'notes', 'select', '注入：筆記讀不到'), concept, { ...opt, toVersion: 1 }), /注入：筆記讀不到/)
+            assert.equal(await image(), before)
+            await assert.rejects(() => rollbackCore(env.stores, concept, {
+                ...opt,
+                toVersion: 1,
+                domain: {
+                    ...opt.domain,
+                    renderState: () => {
+                        throw new Error('注入：版型拋錯')
+                    }
+                }
+            }), /注入：版型拋錯/)
+            assert.equal(await image(), before)
+            const r = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+            assert.deepEqual([r.ok, r.fromVersion, r.toVersion, r.archived.length, r.holdsResolved.length], [true, 2, 1, 1, 2])
+            assert.equal(r.messages[0], `已封存被回退之 v2：${r.archived[0]}`)
+            assert.deepEqual([textOf(rec.file), dirtyOf(env)], [md1, []])
+        })
+
+        for (const [name, toVersion] of [['明給同一 toVersion', 1], ['未給 toVersion', undefined], ['toVersion 為 null', null]]) {
+            it(`狀態已寫而投影失敗:標記留存;重跑(${name})即續作——補投影、結案待判,不再封存、不再寫沿革;再跑一次照常拒絕`, async () => {
+                const { env, rec, md1, opt, image, openHolds, ids } = await seedV2()
+                await assert.rejects(() => rollbackCore(failing(env.stores, 'cores', 'replace', '注入：記錄寫不進'), concept, { ...opt, toVersion }), /注入：記錄寫不進/)
+                const s1 = readState(env, rec.id)
+                assert.deepEqual([s1.version, dirtyOf(env), await openHolds(), (await coreRec(env)).version], [1, [rec.id], ids, 2], '前提:狀態已回退、投影未完成')
+                const mid = await image()
+                // 預演:列續作之計畫,不寫、不取時刻
+                const never = () => assert.fail('預演不取時刻')
+                const dry = await rollbackCore(env.stores, concept, { ...opt, toVersion, dryRun: true, clock: { iso8: never, stamp8: never } })
+                assert.deepEqual([dry.ok, dry.dryRun, dry.plan], [true, true, { coreId: rec.id, fromVersion: 2, toVersion: 1, archive: false, holds: ids }])
+                assert.deepEqual(dry.messages, [`預演：前次回退「${concept}」v2 → v1 中斷於狀態寫入之後，將續作（重渲染 md 與記錄、結案待判 2 則）；未寫入`])
+                assert.equal(await image(), mid)
+                const r = await rollbackCore(env.stores, concept, { ...opt, toVersion })
+                assert.deepEqual([r.ok, r.fromVersion, r.toVersion, r.archived, r.holdsResolved.sort(), r.produced], [true, 2, 1, [], ids, s1.changelog.at(-1).produced])
+                for (const x of [dry, r]) assert.deepEqual([x.concept, x.coreId], [concept, rec.id])
+                assert.deepEqual(r.messages, [`前次回退「${concept}」v2 → v1 中斷於狀態寫入之後，已續作（重渲染 md 與記錄、結案待判 2 則）`, '已結案該核心之待判 2 則'])
+                assert.deepEqual([textOf(rec.file), dirtyOf(env), await openHolds(), (await coreRec(env)).version], [md1, [], [], 1])
+                assert.deepEqual(readState(env, rec.id).changelog.map((x) => x.mode), s1.changelog.map((x) => x.mode))
+                assert.equal(fs.readdirSync(`${env.dirs.state}/core/archive`).filter((f) => /rollback/.test(f)).length, 1)
+                const third = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+                assert.deepEqual([third.ok, third.refused], [false, ROLLBACK_REFUSED.toVersionNotLower])
+            })
+        }
+
+        it('投影未完成而該核心沒有未結待判:重跑仍補投影', async () => {
+            const { env, rec, md1, opt, ids } = await seedV2()
+            for (const id of ids) await env.stores.holds.replace({ ...await env.stores.holds.get(id), status: 'resolved' })
+            await assert.rejects(() => rollbackCore(failing(env.stores, 'cores', 'replace', '注入：記錄寫不進'), concept, { ...opt, toVersion: 1 }), /注入：記錄寫不進/)
+            const r = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+            assert.deepEqual([r.ok, r.holdsResolved, textOf(rec.file), dirtyOf(env), (await coreRec(env)).version], [true, [], md1, [], 1])
+        })
+
+        it('投影已完成而結案待判中斷:重跑只結案其餘(不重渲染);回退之後才登錄者不結案', async () => {
+            const { env, rec, opt, openHolds, ids } = await seedV2()
+            let n = 0
+            await assert.rejects(() => rollbackCore(failing(env.stores, 'holds', 'replace', '注入：待判寫不進', () => ++n > 1), concept, opt), /注入：待判寫不進/)
+            const left = await openHolds()
+            assert.deepEqual([left.length, dirtyOf(env), (await coreRec(env)).version], [1, [], 1], '前提:投影已完成、只結案一則')
+            await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:C3`, std: 'ES9', reason: '回退後之新登錄', next: 'n', owner: 'user' }, '2026-10-06T00:00:00+08:00')
+            const mdStat = fs.statSync(rec.file).mtimeMs
+            const r = await rollbackCore(env.stores, concept, { ...opt, clock: fixedClock('2026-10-07') })
+            assert.deepEqual([r.ok, r.holdsResolved, await openHolds()], [true, left, [`claim:${rec.id}:C3:ES9`]])
+            assert.match(r.messages[0], /已續作（結案待判 1 則）$/)
+            assert.equal(fs.statSync(rec.file).mtimeMs, mdStat, 'md 未重寫')
+            assert.ok(ids.includes(left[0]))
+        })
+
+        it('狀態寫入失敗(CAS 衝突):本次所立之標記與封存複本撤回;原有之標記保留', async () => {
+            const { env, rec, opt } = await seedV2()
+            const file = stateFileOf(env, rec.id)
+            // 於讀筆記之時把狀態檔之 rev 推進(他處改動),其後之落盤即衝突
+            const moved = (stores) => ({
+                ...stores,
+                notes: {
+                    ...stores.notes,
+                    select: async () => {
+                        const s = JSON.parse(textOf(file))
+                        fs.writeFileSync(file, JSON.stringify({ ...s, rev: s.rev + 5 }), 'utf8')
+                        return stores.notes.select()
+                    },
+                },
+            })
+            const run = () => rollbackCore(moved(env.stores), concept, { ...opt, toVersion: 1 })
+            const a = await run()
+            assert.deepEqual([a.ok, a.refused, dirtyOf(env)], [false, ROLLBACK_REFUSED.stateUnreadable, []])
+            fs.writeFileSync(`${env.dirs.state}/core/dirty/${rec.id}`, 'x', 'utf8')
+            const b = await run()
+            assert.deepEqual([b.ok, dirtyOf(env)], [false, [rec.id]])
+            assert.ok(noSnap(env))
+            assert.ok(!/未能撤回/.test([...a.messages, ...b.messages].join()))
+            // 標記刪不掉者:仍為拒絕(不拋),寫明未能撤回之檔;複本照撤
+            fs.rmSync(`${env.dirs.state}/core/dirty/${rec.id}`)
+            const c = await withStuckDirty(run)
+            assert.deepEqual([c.ok, c.refused, dirtyOf(env), noSnap(env)], [false, ROLLBACK_REFUSED.stateUnreadable, [rec.id], true])
+            assert.match(c.messages.at(-1), new RegExp(`^回退未寫入（核心狀態已被他處改動.*；下列檔案未能撤回：[^、]*/core/dirty/${rec.id}$`))
+        })
+
+        it('標記寫不進(其夾之位置被檔案占用):拒絕而不拋,狀態不動、封存複本撤回;位置恢復後重跑即成功', async () => {
+            const { env, rec, opt } = await seedV2()
+            const dir = `${env.dirs.state}/core/dirty`
+            fs.rmdirSync(dir)
+            fs.writeFileSync(dir, 'x', 'utf8')
+            const before = textOf(stateFileOf(env, rec.id))
+            const a = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+            assert.deepEqual([a.ok, a.refused, noSnap(env)], [false, ROLLBACK_REFUSED.stateUnreadable, true])
+            assert.match(a.messages.at(-1), /^回退未寫入（/)
+            assert.equal(textOf(stateFileOf(env, rec.id)), before)
+            fs.unlinkSync(dir)
+            const b = await rollbackCore(env.stores, concept, { ...opt, toVersion: 1 })
+            assert.deepEqual([b.ok, b.archived.length, readState(env, rec.id).version, dirtyOf(env)], [true, 1, 1, []])
+        })
     })
 
     // ══════════════════════════ ⑧ 手改另存 ══════════════════════════
@@ -588,6 +1035,199 @@ describe('unit-extract-failpaths', function() {
         assert.doesNotMatch(textOf(rec.file), /手改之一行/)
         // redoDirtyProjections「標記所指之核心可讀者以狀態重建投影並計一次修復」;無 AI
         assert.deepEqual([report.detail.repaired, ai.calls.length], [1, 0])
+    })
+
+    describe('⑧投影補做逐核心隔離(redoDirtyProjections;cores 記錄寫不進)', function() {
+        const dirtyDir = (env) => `${env.dirs.state}/core/dirty`
+        const dirtyIds = (env) => (fs.existsSync(dirtyDir(env)) ? fs.readdirSync(dirtyDir(env)).sort() : [])
+        const markDirty = (env, id) => {
+            fs.mkdirSync(dirtyDir(env), { recursive: true })
+            fs.writeFileSync(`${dirtyDir(env)}/${id}`, 'x', 'utf8')
+        }
+        const statesOf = (env) => fs.readdirSync(env.dirs.coreState).filter((f) => f.endsWith('.state.json')).sort()
+        /** 指定之核心寫不進集合(其餘照常);回傳還原函數 */
+        const blockReplace = (env, blocked, message = '寫入層拒絕') => {
+            const real = env.stores.cores
+            const replace = async (rec) => {
+                if (blocked(rec)) throw new Error(message)
+                return real.replace(rec)
+            }
+            env.stores = { ...env.stores, cores: { ...real, replace } }
+            return () => {
+                env.stores = { ...env.stores, cores: real }
+            }
+        }
+        /** 補做失敗之告警行 */
+        const redoLines = (log) => log.lines.filter((l) => /投影補做未完成/.test(l))
+
+        it('一個核心寫不進:其餘照補、該核心標記保留並計 maintainFailed、一列必看 WARN,本輪之新概念照常提煉;寫入恢復後之次輪補好', async () => {
+            const env = mkEnv([...notesOf('a', '甲概念'), ...notesOf('b', '乙概念'), ...notesOf('c', '丙概念')], { extract: { perRun: 3 } })
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const cores = (await env.stores.cores.select()).sort((x, y) => (x.id < y.id ? -1 : 1))
+            assert.equal(cores.length, 3)
+            for (const c of cores) markDirty(env, c.id)
+            const bad = cores[1] // 標記依檔名序補做:排第二者失敗,其後者仍須補好
+            const restore = blockReplace(env, (rec) => rec.id === bad.id)
+            await env.stores.notes.insertNew(notesOf('d', '丁概念').map((n) => noteRow(env.dirs, n)))
+            const ai = scriptAi({ draft: draftAll })
+            const r1 = await runStage(env, ai, {}, { clock: fixedClock('2026-10-02') })
+            assert.deepEqual([r1.report.detail.repaired, r1.report.detail.maintainFailed, r1.report.detail.updated, ai.calls.length], [2, 1, 1, 6], r1.log.lines.join('\n'))
+            assert.deepEqual(dirtyIds(env), [bad.id])
+            // 補好者各一列,寫明原記錄與補好後之 rev
+            for (const c of [cores[0], cores[2]]) {
+                const head = `WARN 提煉投影補正[${c.concept}]：前次落盤中斷（記錄 rev ${c.rev} → 狀態 rev `
+                assert.equal(r1.log.lines.filter((l) => l.startsWith(head) && /rev \d+），已以狀態重建$/.test(l)).length, 1, r1.log.lines.join('\n'))
+            }
+            const lines = redoLines(r1.log)
+            assert.deepEqual(lines, [`WARN 提煉維護失敗[${bad.concept}]：投影補做未完成，留待下輪：寫入層拒絕`])
+            assert.ok(MUST.test(lines[0]))
+            restore()
+            const ai2 = scriptAi({ draft: draftAll })
+            const r2 = await runStage(env, ai2, {}, { clock: fixedClock('2026-10-03') })
+            assert.deepEqual([r2.report.detail.repaired, r2.report.detail.maintainFailed, ai2.calls.length, dirtyIds(env)], [1, 0, 0, []])
+            assert.equal((await env.stores.cores.select()).length, 4)
+        })
+
+        /** 新概念首次寫入時 cores 即寫不進:有狀態檔與標記、無記錄 */
+        const seedUnrecorded = async (concept) => {
+            const env = mkEnv(notesOf('u', concept))
+            const restore = blockReplace(env, () => true)
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const files = statesOf(env)
+            assert.deepEqual([files.length, dirtyIds(env).length, (await env.stores.cores.select()).length], [1, 1, 0], '前提:狀態檔與標記各一、無記錄')
+            return { env, restore, files }
+        }
+
+        it('無記錄之核心(首次寫入即中斷)持續寫不進:每輪計一次、標記保留,仍視為既有核心——不當成新概念重跑(AI 0 次、狀態檔不增)', async () => {
+            const { env, files } = await seedUnrecorded('戊概念')
+            const [id] = dirtyIds(env)
+            for (const day of ['2026-10-02', '2026-10-03']) {
+                const ai = scriptAi({ draft: draftAll })
+                const { report, log } = await runStage(env, ai, {}, { clock: fixedClock(day) })
+                assert.deepEqual([report.detail.maintainFailed, report.detail.repaired, ai.calls.length], [1, 0, 0], log.lines.join('\n'))
+                assert.deepEqual([statesOf(env), dirtyIds(env)], [files, [id]])
+                assert.equal(redoLines(log).length, 1)
+                assert.equal((await env.stores.cores.select()).length, 0, '只補進本輪之清單,不寫入集合')
+                assert.deepEqual(fs.readdirSync(env.dirs.core).filter((f) => f.endsWith('.md') && f !== `${id}.md`), [], '不寫到他檔')
+            }
+        })
+
+        it('無記錄之核心於寫入恢復後補好:核心一個、標記清除、不呼叫 AI', async () => {
+            const { env, restore, files } = await seedUnrecorded('己概念')
+            restore()
+            const ai = scriptAi({ draft: draftAll })
+            const { report, log } = await runStage(env, ai, {}, { clock: fixedClock('2026-10-02') })
+            assert.deepEqual([report.detail.repaired, report.detail.maintainFailed, ai.calls.length], [1, 0, 0])
+            assert.ok(log.lines.some((l) => /^WARN 提煉投影補正\[己概念\]：前次落盤中斷（無記錄 → 狀態 rev \d+），已以狀態重建$/.test(l)), log.lines.join('\n'))
+            assert.deepEqual([(await env.stores.cores.select()).length, statesOf(env), dirtyIds(env)], [1, files, []])
+        })
+
+        it('補做失敗之核心於同輪之維護略過(失敗只計一次、狀態 rev 不增、內容變更留待下輪);寫得進之後補好並照計內容變更一次', async () => {
+            const env = mkEnv(notesOf('w', '辛概念'))
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            markDirty(env, (await coreRec(env)).id)
+            writeNote(env.dirs, { id: 'w1' }, 'w1 之知識(已修訂)')
+            const id = (await coreRec(env)).id
+            const rev = readState(env, id).rev
+            const flag = requestRebaseline(env.dirs, '2026-10-01T18:00:00+08:00', ['w2'])
+            const restore = blockReplace(env, () => true)
+            const { report, log } = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
+            const d = report.detail
+            assert.deepEqual(Object.keys(JSON.parse(textOf(flag)).ids), ['w2'], '該核心之重設基準指示保留至下輪')
+            assert.deepEqual([redoLines(log).length, d.maintainFailed, d.recheckChanged, readState(env, id).rev - rev, dirtyIds(env)], [1, 1, 0, 0, [id]], log.lines.join('\n'))
+            restore()
+            const next = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-03') })
+            assert.deepEqual([next.report.detail.repaired, next.report.detail.maintainFailed, next.report.detail.recheckChanged, dirtyIds(env)], [1, 0, 1, []], next.log.lines.join('\n'))
+            assert.equal(fs.existsSync(flag), false, '已處置者自名單移除')
+        })
+
+        it('補做失敗之告警只取錯誤訊息前 200 字;記錄無 rev 者補好時寫「記錄 rev 無」', async () => {
+            const env = mkEnv(notesOf('v', '庚概念'))
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const [c] = await env.stores.cores.select()
+            await env.stores.cores.replace({ ...c, rev: undefined })
+            markDirty(env, c.id)
+            const restore = blockReplace(env, () => true, '誤'.repeat(201))
+            const r1 = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
+            assert.deepEqual(redoLines(r1.log), [`WARN 提煉維護失敗[庚概念]：投影補做未完成，留待下輪：${'誤'.repeat(200)}...`])
+            restore()
+            const r2 = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-03') })
+            assert.ok(r2.log.lines.some((l) => /^WARN 提煉投影補正\[庚概念\]：前次落盤中斷（記錄 rev 無 → 狀態 rev \d+），已以狀態重建$/.test(l)), r2.log.lines.join('\n'))
+        })
+
+        it('狀態檔之清單含非物件之元素(claims 有 null):以狀態檔不合處置(隔離、須見之 ERROR),不於渲染時才拋;他核心照補、本輪照常進行', async () => {
+            const env = mkEnv([...notesOf('a', '甲概念'), ...notesOf('b', '乙概念')], { extract: { perRun: 3 } })
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const cores = (await env.stores.cores.select()).sort((x, y) => (x.id < y.id ? -1 : 1))
+            const [bad, fine] = cores
+            const file = stateFileOf(env, bad.id)
+            const s = JSON.parse(textOf(file))
+            fs.writeFileSync(file, JSON.stringify({ ...s, claims: [null, ...s.claims] }), 'utf8')
+            for (const c of cores) markDirty(env, c.id)
+            const { report, log } = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
+            assert.deepEqual([report.detail.repaired >= 1, dirtyIds(env)], [true, []], log.lines.join('\n'))
+            assert.ok(log.lines.some((l) => l.startsWith(`WARN 提煉投影補正[${fine.concept}]`)))
+            assert.ok(log.lines.some((l) => MUST.test(l) && l.includes(bad.concept) && /claims\[0\] 應為物件/.test(l)), log.lines.join('\n'))
+        })
+
+        it('補做失敗後補記亦失敗者:同一件只計一次、同一列寫明兩個原因,其後之核心照補;無記錄之核心照補記', async () => {
+            const env = mkEnv([...notesOf('a', '甲概念'), ...notesOf('b', '乙概念')], { extract: { perRun: 3 } })
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const [first, second] = (await env.stores.cores.select()).sort((x, y) => (x.id < y.id ? -1 : 1))
+            for (const c of [first, second]) markDirty(env, c.id)
+            const restore = blockReplace(env, (rec) => rec.id === first.id)
+            const lines = []
+            const stat = { repaired: 0, maintainFailed: 0 }
+            const at = '2026-10-02T00:00:00+08:00'
+            const base = { aux: coreAuxDirs(env.dirs), dirs: env.dirs, store: coreStoreOf(env.dirs), stores: env.stores, at, stamp: '20261002', notesById: new Map((await env.stores.notes.select()).map((n) => [n.id, n])), noTopOf: () => false }
+            const run = (cores) => redoDirtyProjections({ ...base, cores }, env.domains.extract, { info: () => {}, warn: (m) => lines.push(m), error: () => {} }, stat)
+            // 清單不收(補記本身拋錯):不中斷、不另計
+            await run(Object.assign([second], {
+                push: () => {
+                    throw new Error(`清單拒收\n${'長'.repeat(200)}`)
+                }
+            }))
+            assert.deepEqual([stat, dirtyIds(env)], [{ repaired: 1, maintainFailed: 1 }, [first.id]], lines.join('\n'))
+            assert.deepEqual(lines.filter((l) => /未完成/.test(l)), [`提煉維護失敗[${first.concept}]：投影補做未完成，留待下輪：寫入層拒絕；核心記錄亦未能補記：清單拒收 ${'長'.repeat(95)}...`])
+            // 一般情形:補進本輪之清單
+            const cores = [second]
+            const env2 = { ...base, cores }
+            await redoDirtyProjections(env2, env.domains.extract, { info: () => {}, warn: () => {}, error: () => {} }, stat)
+            assert.deepEqual([cores.map((c) => c.id), [...env2.redoFailed]], [[second.id, first.id], [first.id]])
+            assert.equal(slash(cores[1].file), slash(first.file), '補記之檔案路徑即該核心之 md')
+            // 清單已有該核心者不重複補記
+            await redoDirtyProjections(env2, env.domains.extract, { info: () => {}, warn: () => {}, error: () => {} }, stat)
+            assert.deepEqual([cores.map((c) => c.id), stat], [[second.id, first.id], { repaired: 1, maintainFailed: 3 }])
+            restore()
+        })
+
+        it('概念名含換行者:失敗與補正之告警仍各為一列', async () => {
+            const env = mkEnv(notesOf('v', '己概念'))
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            const { id } = await coreRec(env)
+            const s = readState(env, id)
+            fs.writeFileSync(stateFileOf(env, id), JSON.stringify({ ...s, concept: '己\n概念' }), 'utf8')
+            markDirty(env, id)
+            const restore = blockReplace(env, () => true, '第一列\n第二列')
+            const r1 = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-02') })
+            restore()
+            const r2 = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-03') })
+            assert.deepEqual([...r1.log.lines, ...r2.log.lines].filter((l) => /[\r\n]/.test(l)), [])
+            assert.deepEqual(redoLines(r1.log), ['WARN 提煉維護失敗[己 概念]：投影補做未完成，留待下輪：第一列 第二列'])
+            assert.ok(r2.log.lines.some((l) => l.startsWith('WARN 提煉投影補正[己 概念]：')), r2.log.lines.join('\n'))
+            // 選題之日誌由提煉段自己記(概念名取核心記錄)
+            await addNotes(env, ['v4', 'v5', 'v6'], ['己概念'])
+            const r3 = await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-04') })
+            assert.ok(r3.log.lines.some((l) => l.startsWith('INFO 提煉選題：己 概念×3')), r3.log.lines.join('\n'))
+            assert.deepEqual(r3.log.lines.filter((l) => /[\r\n]/.test(l)), [])
+        })
+
+        it('標記所指之狀態不可讀(無狀態檔):清除標記、不計失敗', async () => {
+            const env = mkEnv([])
+            markDirty(env, 'gone')
+            const { report } = await runStage(env, scriptAi({}), {}, { clock: fixedClock('2026-10-01') })
+            assert.deepEqual([report.detail.repaired, report.detail.maintainFailed, dirtyIds(env)], [0, 0, []])
+        })
     })
 
     it('⑧persistMechanical(維護之投影更新;筆記標題改了)遇手改之 md:覆寫前另存 manual 副本並 WARN「提煉手改另存」,投影照常更新', async function () {
@@ -618,14 +1258,20 @@ describe('unit-extract-failpaths', function() {
         /** 步名 → 概念、pass 名(MODE_WORD)、失敗帳欄位、前置(使本輪排得到該步) */
         const STEPS = [
             {
-                step: '存量', concept: '存量到點', word: '出處支持存量覆核', field: 'supportTries',
+                step: '存量',
+                concept: '存量到點',
+                word: '出處支持存量覆核',
+                field: 'supportTries',
                 setup: async (env) => {
                     await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
                     env.settings.extract.standards.supportStock.perRun = 10
                 },
             },
             {
-                step: '失撐', concept: '失撐到點', word: '失撐主張找支持', field: 'orphanTries',
+                step: '失撐',
+                concept: '失撐到點',
+                word: '失撐主張找支持',
+                field: 'orphanTries',
                 setup: async (env, ids) => {
                     await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
                     await env.stores.notes.del(ids[0])
@@ -636,14 +1282,22 @@ describe('unit-extract-failpaths', function() {
                 },
             },
             {
-                step: '僅重審', concept: '重審到點', word: '重審', field: 'recheckTries',
+                step: '僅重審',
+                concept: '重審到點',
+                word: '重審',
+                field: 'recheckTries',
                 setup: async (env, ids) => {
                     await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
                     writeNote(env.dirs, { id: ids[0] }, `${ids[0]} 之知識(已修訂)`)
                 },
             },
             {
-                step: '待審', concept: '待審到點', word: '待審裁決', field: 'tries', n: 6, perRun: 1,
+                step: '待審',
+                concept: '待審到點',
+                word: '待審裁決',
+                field: 'tries',
+                n: 6,
+                perRun: 1,
                 setup: async (env) => {
                     await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
                     await runStage(env, scriptAi({ draft: draftSupersede, accept: 'fail' }), {}, { clock: fixedClock('2026-10-01') })

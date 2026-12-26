@@ -21,12 +21,11 @@
 //   與到期數由之推得;提議紀錄檔名(SYNONYM_STATE_FILE)亦在該處定義、本檔轉出。
 // 【呼叫】一律經 workflow/aiCall 之 callerOf(單棒 extractAiCall):逐棒紀錄(onCall;提煉段記逐棒日誌與嘗試數)、截止感知之歸類、斷網不計失敗。
 
-import { normalizeConcept, oneline, textValueOf as str } from '../core/capturePackage.mjs'
+import { normalizeConcept, oneline, textValueOf as str, STATUS, holdKey, putHold, resolveHold, listHolds } from '../core/capturePackage.mjs'
+import { lineLogOf } from '../core/textSafe.mjs'
 import { saveLedgerJson } from '../stores/extractFiles.mjs'
 import { EXTRACT_DEFAULT } from '../core/extractSettings.mjs'
-import { STATUS } from '../core/capturePackage.mjs'
 import { panelSeats } from '../core/summarizePackage.mjs'
-import { holdKey, putHold, resolveHold, listHolds } from '../core/capturePackage.mjs'
 import { checkKey, recordCheck } from '../core/relatePackage.mjs'
 import { EXTRACT_HOLD_NEXT, extractHoldDeadlineOf } from '../stores/extractHolds.mjs'
 import { ES11, SYNONYM_STATE_FILE, SYNONYM_PAGE_SIZE, pairOfKey, proposedCandidatesOf, synonymCandidatesOf, synonymDueOf, runSynonymCheck, parseSynonymChecks, checkSynonymChecks, parseSynonymProposals, checkSynonymProposals } from '../standards/synonymCheck.mjs'
@@ -58,7 +57,8 @@ const PAGE = SYNONYM_PAGE_SIZE
  * console.log(r.decided, r.retry)
  */
 export async function runSynonymStep(o) {
-    const { env, domain, seats, ai, log } = o
+    const { env, domain, seats, ai } = o
+    const log = lineLogOf(o.log)
     const stats = extractStatInit(['synonymCandidates', 'synonymProposed', 'synonymChecked', 'synonymSame', 'synonymDifferent', 'synonymHeld', 'synonymRetry', 'synonymResolved', 'synonymCalls', 'synonymWaivedKept'])
     const maxTries = Number.isInteger(o.maxTries) && o.maxTries > 0 ? o.maxTries : EXTRACT_DEFAULT.standards.synonymCheck.maxTries
     const triesOf = typeof o.triesOf === 'function' ? o.triesOf : () => 0
@@ -80,7 +80,8 @@ export async function runSynonymStep(o) {
     const open = []
     for (const h of await listHolds(holds, { status: 'open', std: ES11.std })) {
         const [a, b] = str(h.ctx?.a) && str(h.ctx?.b) ? [str(h.ctx.a), str(h.ctx.b)] : pairOfKey(h.oid)
-        const how = a && b && normalizeConcept(a) === normalizeConcept(b) ? '兩名已同鍵（詞彙表已加入別名），由分身合併併為一核心'
+        const how = a && b && normalizeConcept(a) === normalizeConcept(b)
+            ? '兩名已同鍵（詞彙表已加入別名），由分身合併併為一核心'
             : (!byName.has(a) || !byName.has(b) ? `「${byName.has(a) ? b : a}」已非主核心（已併入他核心或已刪除）` : '')
         if (!how) {
             open.push(h)
