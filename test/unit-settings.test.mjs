@@ -124,6 +124,7 @@ const SEATS_OK = { drafters: [{ use: 'x:a' }, { use: 'x:b' }, { use: 'x:c' }], i
 // 各型別之邊界樣本(合格樣本須通過型別判準、不合格樣本須不通過——判準取抓取套件與本段之型別表,樣本先經其篩過再用;各型別須至少各留一個)
 const SAMPLES = {
     pint: { valid: [7, 8], invalid: [0, -1, 1.5, '5', NaN, null, Infinity] },
+    ptimer: { valid: [7, 8, 2147483647], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 2147483648] },
     p0int: { valid: [7, 8], invalid: [-1, 1.5, '5', NaN, null] },
     p0num: { valid: [0, 1.5, 7], invalid: [-1, '5', NaN, null, Infinity] },
     growth: { valid: [1, 1.5, 4], invalid: [0.5, 0, -1, '2', NaN, Infinity, null] }, // 冷卻加長倍率:≥ 1 之有限數(抓取套件 SETTING_TYPES.growth)
