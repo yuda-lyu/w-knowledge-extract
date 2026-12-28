@@ -94,7 +94,7 @@ export function extractPromptId(domain, seats) {
  * @param {Function} [opt.deadline] 輸入軟性截止判定函數，未給則用 budgetOf(ctx).expired
  * @param {Integer} [opt.minRemainingMs=900000] 輸入開工與每一步之門檻:剩餘時間不足即不再開始下一步，未給則用 settings.extract.minRemainingMs
  * @returns {Object} 回傳 stage 物件 { name, run }
- * @throws {Error} minNotes、notesPerTarget(正整數)、parallel、minRemainingMs(非負整數)、categoryFallback、shouldStop、deadline 給了而無效時拋出(建立時;訊息「invalid opt.<鍵>: must be
+ * @throws {Error} opt 給了而非一般物件時拋出(建立時);minNotes、notesPerTarget(正整數)、parallel、minRemainingMs(非負整數)、categoryFallback、shouldStop、deadline 給了而無效時拋出(建立時;訊息「invalid opt.<鍵>: must be
  *   <種類>」);執行期 settings.extract.ai 不是 3+3 席位(見 extractSeatsProblem)、或 settings.extract 未經解析(缺鍵或型別不合;見 extractResolvedProblem)時拋出
  * @example
  * need test in nodejs.
@@ -103,12 +103,9 @@ export function extractPromptId(domain, seats) {
  */
 export function stageExtract(opt = {}) {
 
-    //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
     // 決定範圍、批量與停止條件之覆寫:建立時即檢核(給了而無效即拋,不改用設定之值;類別後備之形狀與設定同一判準)
     const rd = strictReader('stageExtract', opt)
+    opt = opt ?? {}
     const own = {
         minNotes: countOf(rd, 'minNotes', null),
         notesPerTarget: countOf(rd, 'notesPerTarget', null),
@@ -310,6 +307,7 @@ export function stageExtract(opt = {}) {
                     snapshotCorrupt,
                     events: ev.events,
                     edges: relations,
+                    swaps: prevSnap?.swaps, // 存量處置換過之值:重建快照時,其值未變者照留
                     isConflict,
                     retry: isobj(retry) ? retry : {},
                     perCore: [], // [{ core, rows }]:已落盤之處置(影響帳)

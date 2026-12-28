@@ -13,11 +13,17 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import { REBASELINE_FILE, EXTRACT_LEDGER_SHAPES, readLedgerJson, saveLedgerJson } from './extractFiles.mjs'
 import { textValueOf as str } from '../core/capturePackage.mjs'
+import { estrArg, estrOf, strictReader, strListArg } from '../core/extractOptions.mjs'
 
 export { REBASELINE_FILE }
 
 const fileOf = (dirs) => path.join(dirs.state, REBASELINE_FILE)
-const idsOf = (ids) => [...new Set((Array.isArray(ids) ? ids : []).map((x) => str(x)).filter(Boolean))]
+
+/** requestRebaseline 可給之選項鍵 */
+const REBASELINE_OPT_KEYS = Object.freeze(['by'])
+
+/** 筆記 id 名單(去空白、去重);給了而非字串陣列即拋——當成空名單者,取消指示會回 0 而什麼都沒取消 */
+const idsOf = (ids) => [...new Set(strListArg(ids, 'ids').map((x) => str(x)).filter(Boolean))]
 
 /**
  * 讀名單檔(stamp 給了即壞檔隔離,否則純讀);壞檔經 opt.onError 回報
@@ -44,11 +50,11 @@ function readList(dirs, opt = {}) {
  * 指示下一輪以現值重設內容基準(逐 id 名單;實際重設由提煉段之維護執行後刪除已處置之 id)——只對名單內之筆記生效。已有名單者合併(同 id 以本次之指示者與時刻為準)
  *
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 state)
- * @param {String} at 輸入時刻
- * @param {Array} ids 輸入筆記 id(須非空)
+ * @param {String} at 輸入時刻(非空字串;只供記錄,不參與比較)
+ * @param {Array} ids 輸入筆記 id(字串陣列,須非空)
  * @param {Object} [opt={}] 輸入 { by:指示者(預設 'api'——如存量處置記 'stock-fix'、執行端之工具記其名) }
  * @returns {String} 回傳名單檔路徑
- * @throws {Error} ids 為空時拋出
+ * @throws {Error} at 非非空字串、ids 非字串陣列(訊息「invalid ids[<索引>]: must be a non-empty string」等)或為空、opt 含不認得之鍵、by 給了而非非空字串時拋出(皆先於任何讀寫)
  * @example
  * need test in nodejs.
  *
@@ -57,10 +63,12 @@ function readList(dirs, opt = {}) {
 export function requestRebaseline(dirs, at, ids, opt = {}) {
     const list = idsOf(ids)
     if (!list.length) throw new Error('requestRebaseline 須給筆記 id 名單(逐 id 重設基準)')
+    const when = estrArg(at, 'at')
+    const by = str(estrOf(strictReader('requestRebaseline', opt, 'opt', REBASELINE_OPT_KEYS), 'by')) || 'api'
     fs.mkdirSync(dirs.state, { recursive: true })
     // 寫入前壞檔先隔離(時戳取指示時刻),不無聲覆蓋
-    const cur = readList(dirs, { stamp: String(at || '').replace(/\D/g, '').slice(0, 14) || 'x' }).ids
-    for (const id of list) cur[id] = { at: String(at || ''), by: str(opt?.by) || 'api' }
+    const cur = readList(dirs, { stamp: when.replace(/\D/g, '').slice(0, 14) || 'x' }).ids
+    for (const id of list) cur[id] = { at: when, by }
     saveLedgerJson(fileOf(dirs), { ids: cur })
     return fileOf(dirs)
 }
@@ -91,8 +99,9 @@ function removeIds(dirs, ids) {
  * 取消指示(存量處置套用後對未變之筆記、回退之筆記;指示者不限):自名單移除,名單空即刪檔
  *
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 state)
- * @param {Array} ids 輸入筆記 id
+ * @param {Array} ids 輸入筆記 id(字串陣列;空陣列＝一則都不取消)
  * @returns {Integer} 回傳實際取消之筆數
+ * @throws {Error} ids 非字串陣列時拋出(先於任何讀寫)
  * @example
  * need test in nodejs.
  *
@@ -106,8 +115,9 @@ export function cancelRebaseline(dirs, ids) {
  * 已處置(提煉段之維護對名單內之筆記以現值重設基準畢):只刪已處置之 id——所屬核心維護失敗者由呼叫端不列入,保留至下輪
  *
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 state)
- * @param {Array} ids 輸入已處置之筆記 id
+ * @param {Array} ids 輸入已處置之筆記 id(字串陣列;空陣列＝一則都不刪)
  * @returns {Integer} 回傳實際刪除之筆數
+ * @throws {Error} ids 非字串陣列時拋出(先於任何讀寫)
  * @example
  * need test in nodejs.
  *

@@ -1,5 +1,5 @@
 // unit-extract-options.test.mjs — 決定處理範圍、停止條件、批量與寫入目標之選項:給了而無效即拋且先於任何讀寫;空陣列＝一項都不選;
-//   未給(undefined、null)才用預設;會讀寫資料之入口含不認得之鍵即拋
+//   未給(undefined、null)才用預設;會讀寫資料之入口含不認得之鍵即拋;必要之陣列與字串(位置參數、計畫之欄)未給亦拋
 //
 // 【全集】各入口之可用鍵取自原始碼之 *_OPT_KEYS;每一個鍵須於下列 KEYS 有其種類,或列於 FREE 並寫明由何處檢查——新增鍵而未歸類即紅。
 
@@ -7,8 +7,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { fixedClock, mkEnvIn, noAi, runStage, seedCore, ANN } from './tools/extractKit.mjs'
-import { PKG_ROOT, tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
-import { boolOf, countOf, estrOf, funOf, strictReader, strListOf } from '../src/core/extractOptions.mjs'
+import { PKG_ROOT, tmpRoot, removeRoots, resetConceptFold } from './tools/extractTestKit.mjs'
+import { arrArg, boolOf, countOf, estrArg, estrOf, fileStampArg, funOf, isFileStamp, stampOf, strictReader, strListArg, strListOf } from '../src/core/extractOptions.mjs'
+import { resolveExtractSettings } from '../src/core/extractSettings.mjs'
+import { createExtractDomain } from '../src/domain/extractDomain.mjs'
+import { createExtractRuntime } from '../src/extractRuntime.mjs'
 import { lockOptOf } from '../src/ops/opLock.mjs'
 import { regenCore } from '../src/ops/regenCore.mjs'
 import { reviveClaims } from '../src/ops/reviveClaims.mjs'
@@ -16,8 +19,13 @@ import { rollbackCore } from '../src/ops/rollbackCore.mjs'
 import { mwSelectNotes } from '../src/stages/extractChain.mjs'
 import { stageExtract } from '../src/stages/extractStage.mjs'
 import { auditExtractStandards } from '../src/standards/audit.mjs'
-import { applyCoreStockFix, planCoreStockFix, rollbackCoreStockFix } from '../src/standards/stockFix.mjs'
+import { coreFixOf, CORE_FIX_STDS } from '../src/standards/coreStockFix.mjs'
+import { applyCoreStockFix, planCoreStockFix, readCoreStockLedger, rollbackCoreStockFix, verifyCoreStockChain } from '../src/standards/stockFix.mjs'
+import { DEFAULT_LIMITS } from '../src/stores/coreState.mjs'
 import { coreStoreOf } from '../src/stores/coreStore.mjs'
+import { saveLedgerJson } from '../src/stores/extractFiles.mjs'
+import { cancelRebaseline, rebaselineDone, requestRebaseline } from '../src/stores/rebaseline.mjs'
+import { writeRegenIntents } from '../src/stores/regenIntent.mjs'
 
 /** 各種類:給了而無效之值與訊息所載之說明 */
 const KIND = {
@@ -28,6 +36,8 @@ const KIND = {
     finite: { bads: ['x', '1', NaN, Infinity, true, {}], what: 'a finite number' },
     fun: { bads: ['x', 1, true, {}], what: 'a function' },
     str: { bads: ['', 1, true, {}, ['x']], what: 'a non-empty string' },
+    // 檔名段:非字串與空字串之訊息同 str;不能作檔名之字串見〈檔名時戳〉
+    seg: { bads: ['', 1, true, {}, ['x']], what: 'a non-empty string' },
     obj: { bads: ['x', 1, true, [], () => {}], what: 'an object' },
     list: { bads: ['k1', 1, true, {}, new Set(['k1'])], what: 'an array', items: [1, '', null, {}, ['k1']] },
 }
@@ -56,7 +66,10 @@ describe('unit-extract-options', function() {
         mkEnv = mkEnvIn(TMP)
         domain = mkEnv([]).domains.extract
     })
-    after(() => removeRoots([TMP]))
+    after(() => {
+        resetConceptFold() // 執行期件之組裝會設概念折疊(模組級單例)
+        removeRoots([TMP])
+    })
     const dirsOf = () => ({ core: `${TMP}/無/core`, coreState: `${TMP}/無/core`, state: `${TMP}/無/state` })
 
     /** 入口 → { run(選項), file:原始檔, keysName:可用鍵常數, keys:{ 鍵 → 種類 }, free:{ 鍵 → 由何處檢查 }, base:必要之其他選項 } */
@@ -92,15 +105,43 @@ describe('unit-extract-options', function() {
             run: (o) => regenCore(untouchable(), '甲', { dirs: dirsOf(), ...o }),
             file: 'ops/regenCore.mjs',
             keysName: 'REGEN_OPT_KEYS',
-            keys: { lockFile: 'str', staleMs: 'pint', stamp: 'str', dryRun: 'bool' },
-            free: { dirs: '必給(regenDirs)', domain: '不讀(供與 rollbackCore 共用選項之呼叫端)', by: '記錄用之文字', clock: 'resolveClockCfg' },
+            keys: { lockFile: 'str', staleMs: 'pint', stamp: 'seg', by: 'str', dryRun: 'bool' },
+            free: { dirs: '必給(regenDirs)', domain: '不讀(供與 rollbackCore 共用選項之呼叫端)', clock: 'resolveClockCfg;時鐘值見〈時刻與時戳〉' },
         },
         rollbackCore: {
             run: (o) => rollbackCore(untouchable(), '甲', { dirs: dirsOf(), domain, toVersion: 1, ...o }),
             file: 'ops/rollbackCore.mjs',
             keysName: 'ROLLBACK_OPT_KEYS',
-            keys: { lockFile: 'str', staleMs: 'pint', stamp: 'str', dryRun: 'bool' },
-            free: { dirs: '必給', domain: '必給', toVersion: '無效者以拒絕碼 to-version-invalid 回報', by: '記錄用之文字', clock: 'resolveClockCfg' },
+            keys: { lockFile: 'str', staleMs: 'pint', stamp: 'seg', by: 'str', dryRun: 'bool' },
+            free: { dirs: '必給', domain: '必給', toVersion: '無效者以拒絕碼 to-version-invalid 回報', clock: 'resolveClockCfg' },
+        },
+        readCoreStockLedger: {
+            // 帳檔之位置為資料夾:一讀即拋 EISDIR,故下列之拒收皆先於讀檔
+            run: (o) => readCoreStockLedger(TMP, o),
+            file: 'standards/stockFix.mjs',
+            keysName: 'LEDGER_OPT_KEYS',
+            keys: { at: 'str', allowBad: 'bool' },
+            free: { since: '時刻字串(抓取套件之 stockLedgerRowsOf)' },
+        },
+        requestRebaseline: {
+            run: (o) => requestRebaseline(dirsOf(), '2026-10-01T00:00:00+08:00', ['n1'], o),
+            file: 'stores/rebaseline.mjs',
+            keysName: 'REBASELINE_OPT_KEYS',
+            keys: { by: 'str' },
+        },
+        createExtractRuntime: {
+            run: (o) => createExtractRuntime({}, resolveExtractSettings({}), o),
+            file: 'extractRuntime.mjs',
+            keysName: 'RUNTIME_OPT_KEYS',
+            keys: { vocab: 'obj' },
+            free: { prompts: 'promptOverridesOf', domains: 'promptDomainConflicts、mergeDomains', relateDomain: 'relateDomainNeedsOf' },
+        },
+        createExtractDomain: {
+            run: (o) => createExtractDomain(o),
+            file: 'domain/extractDomain.mjs',
+            keysName: 'DOMAIN_OPT_KEYS',
+            keys: { limits: 'obj' },
+            free: { vocab: 'resolveExtractVocab', prompts: 'promptOverridesOf', locale: 'resolveLocale' },
         },
         reviveClaims: {
             run: (o) => reviveClaims({ stores: untouchable(), dirs: dirsOf(), domain }, { core: 'k', ids: ['C1'], by: '某人', ruling: '成立', ...o }),
@@ -137,6 +178,109 @@ describe('unit-extract-options', function() {
             for (const v of KIND.int.bads) await throwsWith(run, { disputeCheck: { minVersions: v } }, 'invalid opt.disputeCheck.minVersions: must be a non-negative integer')
             for (const v of KIND.num.bads) await throwsWith(run, { disputeCheck: { waitDays: v } }, 'invalid opt.disputeCheck.waitDays: must be a non-negative number')
             await assert.rejects(async () => run({ disputeCheck: { minVersion: 1 } }), /opt\.disputeCheck 含不認得之鍵：minVersion（可用：/)
+        })
+    })
+
+    describe('①之二 必要之陣列與字串、時刻與檔名時戳:先於任何讀寫', () => {
+        const AT = '2026-10-01T00:00:00+08:00'
+        const TZ = 'must be a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm'
+        const depsOf = () => ({ stores: untouchable(), dirs: dirsOf(), domain })
+        const NOT_LISTS = [undefined, null, 'x', 1, true, {}, { rows: [] }, new Set(['x'])]
+
+        it('存量處置之帳列、計畫之各種項:非陣列即拋(當成空者回「0 筆、沒有問題」);空陣列照收', async () => {
+            for (const v of NOT_LISTS) {
+                await throwsWith((o) => verifyCoreStockChain(depsOf(), o), v, 'invalid rows: must be an array')
+                await throwsWith((o) => rollbackCoreStockFix(depsOf(), o), v, 'invalid rows: must be an array')
+            }
+            assert.deepEqual(await verifyCoreStockChain(depsOf(), []), { checked: 0, problems: [] })
+            assert.equal((await rollbackCoreStockFix(depsOf(), [])).restored, 0)
+            const apply = (plan) => applyCoreStockFix(depsOf(), plan, { at: AT })
+            for (const v of ['x', 1, true, [], [{ object: 'core', id: 'k1' }]]) await throwsWith(apply, v, 'invalid plan: must be a readable object')
+            for (const v of [undefined, null, {}, { item: [] }, { items: null }]) await throwsWith(apply, v, 'invalid plan.items: must be an array')
+            for (const key of ['items', 'unfixable', 'resolvable']) {
+                for (const v of ['x', 1, true, {}]) await throwsWith(apply, { items: [], [key]: v }, `invalid plan.${key}: must be an array`)
+                assert.deepEqual((await apply({ [key]: [] })).errors, [], '三種項可只給其中之一')
+            }
+        })
+
+        it('coreFixOf 之 ctx.stds:空陣列＝一項都不處置;未給＝全部;非陣列、元素不合即拋', () => {
+            const s = { claims: [{ id: 'C1', status: 'active', text: '成本会侵蚀收益' }], parameters: [], disputes: [], questions: [], seenConflicts: [], version: 1 }
+            const n = (ctx) => coreFixOf(s, ctx).changes.length
+            assert.deepEqual([n(), n(null), n({ stds: undefined }), n({ stds: null }), n({ stds: [...CORE_FIX_STDS] }), n({ stds: ['ES5'] }), n({ stds: [] })], [1, 1, 1, 1, 1, 0, 0])
+            for (const v of KIND.list.bads) assert.throws(() => coreFixOf(s, { stds: v }), { message: 'invalid ctx.stds: must be an array' })
+            assert.throws(() => coreFixOf(s, { stds: ['ES3', 5] }), { message: 'invalid ctx.stds[1]: must be a non-empty string' })
+            assert.throws(() => coreFixOf(s, 'x'), { message: 'invalid ctx: must be a readable object' })
+        })
+
+        it('重設內容基準之名單:非字串陣列即拋(取消者原回 0 而沒有取消);不建立資料夾', () => {
+            for (const v of NOT_LISTS) {
+                for (const run of [cancelRebaseline, rebaselineDone]) assert.throws(() => run(dirsOf(), v), { message: 'invalid ids: must be an array' })
+                assert.throws(() => requestRebaseline(dirsOf(), AT, v), { message: 'invalid ids: must be an array' })
+            }
+            for (const v of [null, {}, 5, '']) for (const run of [cancelRebaseline, rebaselineDone, (d, ids) => requestRebaseline(d, AT, ids)]) assert.throws(() => run(dirsOf(), ['n1', v]), { message: 'invalid ids[1]: must be a non-empty string' })
+            for (const v of [undefined, null, '', {}, 5]) assert.throws(() => requestRebaseline(dirsOf(), v, ['n1']), { message: 'invalid at: must be a non-empty string' })
+            assert.deepEqual([cancelRebaseline(dirsOf(), []), rebaselineDone(dirsOf(), [])], [0, 0], '空陣列＝一則都不動')
+            assert.equal(fs.existsSync(dirsOf().state), false)
+        })
+
+        it('重練意圖之寫入:缺 cores 物件即拋而意圖檔不動(原把整份刪除);清空以 { cores: {} } 表達;帳檔之內容不能表為 JSON 者亦不動檔', () => {
+            const dirs = { state: `${TMP}/intent` }
+            fs.mkdirSync(dirs.state, { recursive: true })
+            writeRegenIntents(dirs, { cores: { k: { key: '甲', scope: 'concept', concept: '甲', done: false } } })
+            const [file] = fs.readdirSync(dirs.state).map((f) => path.join(dirs.state, f))
+            const was = fs.readFileSync(file, 'utf8')
+            for (const v of [undefined, null, 'x', [], {}, { core: {} }, { cores: null }, { cores: [] }, { cores: 'x' }]) assert.throws(() => writeRegenIntents(dirs, v), { message: 'invalid data.cores: must be an object' })
+            for (const v of [undefined, () => {}, Symbol('x')]) for (const o of [undefined, { pretty: true }]) assert.throws(() => saveLedgerJson(file, v, o), { message: 'invalid data: must be a JSON-serializable value' })
+            const loop = {}
+            loop.self = loop
+            const thrower = {
+                toJSON: () => {
+                    throw new RangeError('轉不出')
+                },
+            }
+            for (const [v, Kind] of [[1n, TypeError], [{ n: [1n] }, TypeError], [loop, TypeError], [thrower, RangeError]]) {
+                for (const o of [undefined, { pretty: true }]) assert.throws(() => saveLedgerJson(file, v, o), (e) => e.message === 'invalid data: must be a JSON-serializable value' && e.cause instanceof Kind)
+            }
+            assert.equal(fs.readFileSync(file, 'utf8'), was)
+            writeRegenIntents(dirs, { cores: {} })
+            assert.equal(fs.existsSync(file), false)
+            saveLedgerJson(file, { a: [1] })
+            assert.equal(fs.readFileSync(file, 'utf8'), '{"a":[1]}')
+            saveLedgerJson(file, { a: [1] }, { pretty: true })
+            assert.equal(fs.readFileSync(file, 'utf8'), '{\n  "a": [\n    1\n  ]\n}\n')
+        })
+
+        it('預演與回退之 opt.at:須帶時差(原照寫入帳與待判)', async () => {
+            for (const v of ['abc', '2026-10-01', '2026-10-01T00:00:00', 5, {}]) {
+                await throwsWith((o) => planCoreStockFix(depsOf(), { stds: [], at: o }), v, `invalid opt.at: ${TZ}`)
+                await throwsWith((o) => rollbackCoreStockFix(depsOf(), [], { at: o }), v, `invalid opt.at: ${TZ}`)
+            }
+            assert.deepEqual([(await planCoreStockFix(depsOf(), { stds: [], at: AT })).at, (await rollbackCoreStockFix(depsOf(), [], { at: AT })).at], [AT, AT])
+        })
+
+        it('檔名時戳(regenCore、rollbackCore 之 stamp):只收單一檔名,至多 64 字', async () => {
+            for (const v of ['10:30', '2026/12/28', '..\\x', '../x', '..', 'a?b', 'a.', 'a ', 'con', 'a\nb']) {
+                for (const x of [ENTRIES.regenCore, ENTRIES.rollbackCore]) await assert.rejects(async () => x.run({ stamp: v }), /^Error: invalid opt\.stamp: must be a single file or folder name \(/, JSON.stringify(v))
+                assert.equal(isFileStamp(v), false, JSON.stringify(v))
+                assert.throws(() => fileStampArg(v), /^Error: invalid opt\.clock\.stamp8\(\): must be a single file or folder name \(/)
+            }
+            await throwsWith(ENTRIES.regenCore.run, { stamp: 'x'.repeat(65) }, 'invalid opt.stamp: must be at most 64 characters')
+            assert.deepEqual(['20261001093000', 'T1', 'x'.repeat(64)].map((v) => [isFileStamp(v), stampOf(strictReader('f', { stamp: v }), 'stamp') === v, fileStampArg(v) === v]), [[true, true, true], [true, true, true], [true, true, true]])
+            assert.deepEqual([undefined, null].map((v) => stampOf(strictReader('f', { stamp: v }), 'stamp')), [undefined, undefined])
+        })
+
+        it('領域預設之長度上限:逐鍵,收數字字串;不認得之鍵、非正數即拋(原使該上限失效)', () => {
+            for (const v of ['abc', 0, -1, NaN, Infinity, true, {}]) assert.throws(() => createExtractDomain({ limits: { text: v } }), { message: 'invalid opt.limits.text: must be a positive number' }, String(v))
+            assert.throws(() => createExtractDomain({ limits: { esence: 5 } }), /^Error: createExtractDomain 之 opt\.limits 含不認得之鍵：esence（可用：/)
+            assert.deepEqual(createExtractDomain({ limits: { text: '30', essence: undefined, note: null } }).limits, { ...DEFAULT_LIMITS, text: 30 })
+            for (const none of [undefined, null]) assert.deepEqual(createExtractDomain({ limits: none }).limits, DEFAULT_LIMITS)
+            assert.deepEqual(createExtractDomain(null).limits, DEFAULT_LIMITS)
+        })
+
+        it('執行期件之 cfg:給了而非一般物件即拋(原改用空物件,語言與詞彙之覆寫全部不生效);未給者照常', () => {
+            for (const v of ['x', 1, true, [], new Map()]) assert.throws(() => createExtractRuntime(v, resolveExtractSettings({})), { message: 'invalid cfg: must be a readable object' }, String(v))
+            for (const v of [undefined, null, {}]) assert.equal(typeof createExtractRuntime(v, resolveExtractSettings({}), v).domains.extract.buildProposePrompt, 'function')
+            assert.equal(createExtractRuntime({ data: { vocab: { domain: '天文' } } }, resolveExtractSettings({}), { vocab: { domain: '生物' } }).vocab.domain, '生物')
         })
     })
 
@@ -225,6 +369,12 @@ describe('unit-extract-options', function() {
             for (const v of ['x', 1, true, [], new Map()]) assert.throws(() => strictReader('f', v), /must be/, String(v))
             assert.throws(() => strictReader('f', { a: 1, dryrun: true }, 'opt', ['dryRun', 'a']), { message: 'f 之 opt 含不認得之鍵：dryrun（可用：dryRun、a）' })
             assert.throws(() => strictReader('f', { x: 1 }, undefined, ['a']), { message: 'f 之 opt 含不認得之鍵：x（可用：a）' }, '名稱未給者為 opt')
+            // 陣列與字串:選項讀取所回為新陣列;位置參數未給亦拋
+            const list = ['a', 'b']
+            const got = strListOf(strictReader('f', { list }), 'list')
+            assert.deepEqual([got, got === list, strListArg(list, 'ids'), arrArg(list, 'rows') === list, estrArg('x', 'at')], [list, false, list, true, 'x'])
+            for (const run of [() => arrArg(undefined, 'rows'), () => strListArg(undefined, 'rows')]) assert.throws(run, { message: 'invalid rows: must be an array' })
+            assert.throws(() => estrArg(undefined, 'at'), { message: 'invalid at: must be a non-empty string' })
             assert.deepEqual(lockOptOf(strictReader('f', {})), { lockFile: undefined, staleMs: undefined })
             assert.deepEqual(lockOptOf(strictReader('f', { lockFile: 'a.lock', staleMs: '5' })), { lockFile: 'a.lock', staleMs: 5 })
         })

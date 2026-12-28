@@ -11,6 +11,7 @@
 // 【檢定標準之納入閘不在此】數字紮根(逐操作之出處)、標注、跨篇、提及筆記、流程外洩等於 standards/opStandards:
 //   先轉修訂意見、定稿仍不合才不採(ES1／ES2／ES4／ES12／ES13／ES16／ES17)。
 
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { TERMINAL_SET, findItem, REF_FIELDS } from '../stores/coreState.mjs'
 import { containment, mutualContainment, sameSubstance } from '../guards/similarity.mjs'
 import { scriptOf, textValueOf as str, textListOf as strs } from '../core/capturePackage.mjs'
@@ -53,7 +54,7 @@ export function textFieldsOf(op) {
     for (const k of TOP_TEXT_KEYS) {
         if (op?.[k] !== undefined) push(k, op[k])
     }
-    if (op?.fields && typeof op.fields === 'object') for (const [k, v] of Object.entries(op.fields)) push(`fields.${k}`, v)
+    if (isPlainObj(op?.fields)) for (const [k, v] of Object.entries(op.fields)) push(`fields.${k}`, v)
     for (const key of ['sides', 'sides_add']) {
         if (Array.isArray(op?.[key])) op[key].forEach((sd, k) => { for (const f of SIDE_TEXT_KEYS) push(`${key}[${k}].${f}`, sd?.[f]) })
     }
@@ -85,9 +86,12 @@ export function bracketRefs(op, state) {
     const fix = (t) => (typeof t === 'string' ? t.replace(BARE_REF, (m, id) => (findItem(state, id) ? `〔${id}〕` : m)) : t)
     const fixAll = (v) => (Array.isArray(v) ? v.map(fix) : fix(v))
     for (const k of REF_TEXT_KEYS) if (o[k] !== undefined) o[k] = fixAll(o[k])
-    if (o.fields && typeof o.fields === 'object') for (const k of Object.keys(o.fields)) if (REF_TEXT_KEYS.includes(k)) o.fields[k] = fixAll(o.fields[k])
-    for (const key of ['sides', 'sides_add']) if (Array.isArray(o[key])) for (const sd of o[key]) if (sd && typeof sd === 'object') { sd.position = fix(sd.position); if (sd.conditions !== undefined) sd.conditions = fixAll(sd.conditions) }
-    if (Array.isArray(o.parts)) for (const p of o.parts) if (p && typeof p === 'object') for (const k of REF_TEXT_KEYS) if (p[k] !== undefined) p[k] = fixAll(p[k])
+    if (isPlainObj(o.fields)) for (const k of Object.keys(o.fields)) if (REF_TEXT_KEYS.includes(k)) o.fields[k] = fixAll(o.fields[k])
+    for (const sd of [o.sides, o.sides_add].flatMap((x) => (Array.isArray(x) ? x : [])).filter((x) => isPlainObj(x))) {
+        sd.position = fix(sd.position)
+        if (sd.conditions !== undefined) sd.conditions = fixAll(sd.conditions)
+    }
+    if (Array.isArray(o.parts)) for (const p of o.parts) if (isPlainObj(p)) for (const k of REF_TEXT_KEYS) if (p[k] !== undefined) p[k] = fixAll(p[k])
     return o
 }
 
@@ -131,12 +135,12 @@ export function rewriteTextFields(op, fn) {
     for (const k of TOP_TEXT_KEYS) {
         if (o[k] !== undefined) o[k] = conv(o[k])
     }
-    if (o.fields && typeof o.fields === 'object') for (const k of Object.keys(o.fields)) o.fields[k] = conv(o.fields[k])
+    if (isPlainObj(o.fields)) for (const k of Object.keys(o.fields)) o.fields[k] = conv(o.fields[k])
     for (const key of ['sides', 'sides_add']) {
-        if (Array.isArray(o[key])) for (const sd of o[key]) if (sd && typeof sd === 'object') for (const f of SIDE_TEXT_KEYS) if (sd[f] !== undefined) sd[f] = conv(sd[f])
+        if (Array.isArray(o[key])) for (const sd of o[key]) if (isPlainObj(sd)) for (const f of SIDE_TEXT_KEYS) if (sd[f] !== undefined) sd[f] = conv(sd[f])
     }
-    if (Array.isArray(o.parts)) for (const p of o.parts) if (p && typeof p === 'object') for (const f of PART_TEXT_KEYS) if (p[f] !== undefined) p[f] = conv(p[f])
-    if (Array.isArray(o.annotations)) for (const a of o.annotations) if (a && typeof a === 'object') for (const f of ANNOTATION_TEXT_KEYS) if (a[f] !== undefined) a[f] = conv(a[f])
+    if (Array.isArray(o.parts)) for (const p of o.parts) if (isPlainObj(p)) for (const f of PART_TEXT_KEYS) if (p[f] !== undefined) p[f] = conv(p[f])
+    if (Array.isArray(o.annotations)) for (const a of o.annotations) if (isPlainObj(a)) for (const f of ANNOTATION_TEXT_KEYS) if (a[f] !== undefined) a[f] = conv(a[f])
     if (['related_add', 'related_prune'].includes(o.op) && o.concepts !== undefined) o.concepts = conv(o.concepts)
     if (o.op === 'refacet') for (const k of ['from', 'to']) if (o[k] !== undefined) o[k] = conv(o[k])
     return o
@@ -164,7 +168,7 @@ export function guardOps(ops, ctx = {}) {
     const flagged = []
     const liveClaims = (state?.claims || []).filter((c) => !TERMINAL_SET.has(c.status))
     for (const op0 of Array.isArray(ops) ? ops : []) {
-        if (!op0 || typeof op0 !== 'object') continue
+        if (!isPlainObj(op0)) continue
         let op = bracketRefs(op0, state)
         // ① 可見性:對只見索引行之既有條目改狀態 → 拒(confirm 只加出處,不受限)
         if (visible && TARGET_FIELDS[op.op]) {

@@ -34,15 +34,17 @@ export function readRegenIntents(dirs, o = {}) {
  * 寫重練意圖(原子;無意圖即刪檔)
  *
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 state)
- * @param {Object} data 輸入 { cores:{ [核心 id]: 意圖 } }
+ * @param {Object} data 輸入 { cores:{ [核心 id]: 意圖 } }(整份取代;要清空者給 { cores: {} })
  * @returns {void} 無回傳值(原子寫檔;無意圖即刪檔)
+ * @throws {Error} data.cores 非物件時拋出(不寫、不刪):當成沒有意圖會刪去整份檔,未完成之重練即無從續作
  * @example
  * need test in nodejs.
  *
  * writeRegenIntents(dirs, { cores: { [coreId]: intent } })
  */
 export function writeRegenIntents(dirs, data) {
-    const cores = isobj(data?.cores) ? data.cores : {}
+    if (!isobj(data?.cores)) throw new Error('invalid data.cores: must be an object')
+    const cores = data.cores
     fs.mkdirSync(dirs.state, { recursive: true })
     saveLedgerJson(path.join(dirs.state, REGEN_FILE), Object.keys(cores).length ? { cores } : null)
 }

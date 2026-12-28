@@ -12,6 +12,8 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { cmp, textValueOf as str } from '../core/capturePackage.mjs'
+import { cmpTime, intOr, numOr } from '../core/readValues.mjs'
+import { EXTRACT_DEFAULT } from '../core/extractSettings.mjs'
 import { citedNotesOf, withdrawnOf } from '../stores/coreState.mjs'
 
 /**
@@ -64,7 +66,7 @@ export function conflictGoneOf(s, o = {}) {
         }
     }
     const latest = new Map()
-    for (const e of events) if (!latest.has(e.edgeId) || str(e.at) >= str(latest.get(e.edgeId).at)) latest.set(e.edgeId, e)
+    for (const e of events) if (!latest.has(e.edgeId) || cmpTime(e.at, latest.get(e.edgeId).at) >= 0) latest.set(e.edgeId, e)
     for (const e of latest.values()) {
         if (!seenC.has(e.edgeId) || cur.has(e.edgeId)) continue
         if (!disputed.has(e.from) && !disputed.has(e.to)) {
@@ -130,9 +132,8 @@ export function recheckItemsOf(s, o = {}) {
         let anchor
         if (a && b) {
             // 兩端皆被引用:呈現較新建立之一端(另一端為錨點)
-            const ca = str(notesById.get(e.from)?.createdAt)
-            const cb = str(notesById.get(e.to)?.createdAt)
-            ;[id, anchor] = ca >= cb ? [e.from, e.to] : [e.to, e.from]
+            const fromNewer = cmpTime(notesById.get(e.from)?.createdAt, notesById.get(e.to)?.createdAt) >= 0
+            ;[id, anchor] = fromNewer ? [e.from, e.to] : [e.to, e.from]
         }
         else [id, anchor] = a ? [e.to, e.from] : [e.from, e.to]
         if (!notesById.has(id) || W.has(id) || keyOf(id) === null) continue
@@ -177,11 +178,12 @@ export function recheckItemsOf(s, o = {}) {
  * // => [ 'n1' ]
  */
 export function pickRecheck(items, slots, o = {}) {
-    const n = Number.isInteger(slots) && slots > 0 ? slots : 0
+    const n = intOr(slots, 0)
     if (!n || !isarr(items) || !items.length) return { ids: [], items: [] }
     const ex = new Set(isarr(o?.exclude) ? o.exclude : [])
     const of = (reason) => (ex.has(reason) ? [] : items.filter((x) => x.reason === reason))
-    const byAt = (list) => list.sort((x, y) => cmp(str(x.at), str(y.at)))
+    // 同一瞬間者依筆記 id:取捨不隨輸入之次序
+    const byAt = (list) => list.sort((x, y) => cmpTime(x.at, y.at) || cmp(str(x.id), str(y.id)))
     const sorted = [...of(RECHECK_REASONS.changed), ...of(RECHECK_REASONS.conflictGone), ...of(RECHECK_REASONS.relationChanged), ...of(RECHECK_REASONS.conflictReason), ...of(RECHECK_REASONS.resend), ...byAt(of(RECHECK_REASONS.conflict)), ...byAt(of(RECHECK_REASONS.partner))]
     const ids = []
     for (const x of sorted) {
@@ -196,7 +198,8 @@ export function pickRecheck(items, slots, o = {}) {
  *   或其最舊者之時刻已逾等待天數
  *
  * @param {Array} items 輸入重審項
- * @param {Object} o 輸入 { minConflict, waitDays, nowMs }
+ * @param {Object} o 輸入 { minConflict(正整數), waitDays(非負數值;可含小數), nowMs };前兩者未給或無效時用設定預設(每批篇數之半、extract.recheck.waitDays)——
+ *   不取最寬之值(1 篇、0 天),否則門檻寫錯即每輪都到期
  * @returns {Boolean} 回傳是否到期
  * @example
  * console.log(recheckDue([{ id: 'n1', reason: 'changed', at: '2026-09-01T00:00:00+08:00' }], { minConflict: 3, waitDays: 7, nowMs: Date.parse('2026-09-02T00:00:00+08:00') }), recheckDue([{ id: 'n2', reason: 'conflict', at: '2026-09-01T00:00:00+08:00' }], { minConflict: 3, waitDays: 7, nowMs: Date.parse('2026-09-02T00:00:00+08:00') }))
@@ -206,9 +209,9 @@ export function recheckDue(items, o = {}) {
     if (!isarr(items) || !items.length) return false
     if (items.some((x) => URGENT_RECHECK_REASONS.includes(x.reason))) return true
     const batched = items.filter((x) => BATCHED_RECHECK_REASONS.has(x.reason))
-    if (new Set(batched.map((x) => x.id)).size >= (Number(o.minConflict) || 1)) return true
+    if (new Set(batched.map((x) => x.id)).size >= intOr(o.minConflict, Math.ceil(EXTRACT_DEFAULT.notesPerConcept / 2))) return true
     const oldest = Math.min(...batched.map((x) => Date.parse(x.at || '')).filter(Number.isFinite))
-    return Number.isFinite(oldest) && Number.isFinite(o.nowMs) && o.nowMs - oldest >= (Number(o.waitDays) || 0) * 86400_000
+    return Number.isFinite(oldest) && Number.isFinite(o.nowMs) && o.nowMs - oldest >= numOr(o.waitDays, EXTRACT_DEFAULT.recheck.waitDays) * 86400_000
 }
 
 export default { RECHECK_REASONS, URGENT_RECHECK_REASONS, conflictGoneOf, recheckItemsOf, pickRecheck, recheckDue }

@@ -769,7 +769,7 @@ describe('unit-extract-bench', function() {
             assert.ok(p9.every((p) => p.prompt.includes('「題組」')), '概念名「題組」')
             assert.equal(esPagesOfCases('ES11', c11, { domain: D, pageSize: 5 }).length, 3, 'pageSize 可改')
             assert.equal(ES_CASE_PAGE_SIZE, SYNONYM_PAGE_SIZE, 'ES11 之頁量與正式同義專步同源')
-            assert.match(msgOf(() => esPagesOfCases('ES7', c9, { domain: D })), /不認得之逐案題組標準：ES7/)
+            assert.match(msgOf(() => esPagesOfCases('ES7', c9, { domain: D })), /^不認得之逐案題組標準（可用：/)
             assert.match(msgOf(() => esPageOf('ES9', c9.slice(0, 2), { domain: {} })), /ES9 之 domain 須具 buildSupportCheckPrompt/)
             assert.match(msgOf(() => esPageOf('ES8', c8, { domain: D })), /ES8 一案一頁/)
         })
@@ -809,7 +809,7 @@ describe('unit-extract-bench', function() {
             assert.match(b4.pages[1].prompt, /--- 第1項（/, '--batch 之第 2 頁由第 1 項起(頁內重起)')
             assert.equal(planExtractBench('orphan-check', { roleOpt: { batch: 4 } }).pages.length, SET['orphan-check'].cases.length, '失撐恆一案一頁')
             assert.match(msgOf(() => planExtractBench('synonym-check', { roleOpt: { batch: 0 } })), /roleOpt\.batch 須為正整數，收到 0/)
-            assert.match(msgOf(() => esPagesOfCases('ES11', [es11('a')], { domain: D, pageSize: 0 })), /每頁案數須為正整數/, 'esPageSizeOf 仍為安裝方之公開 API')
+            assert.match(msgOf(() => esPagesOfCases('ES11', [es11('a')], { domain: D, pageSize: 0 })), /^每頁案數須為正整數$/, 'esPageSizeOf 仍為安裝方之公開 API;訊息不含所給之值')
         })
 
         it('修訂之頁同正式 runSupportRevise:出處依頁內首次出現序去重標號、項之欄＝正式之 fieldsOf(方無期間)、覆核說明＝案之 votes 經正式之 notSupportedReasonsOf;原操作未過閘或標注種類不在清單 → 任何呼叫之前拋錯', () => {

@@ -16,13 +16,14 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { appendJsonlRows, oneline, jsonClone as clone } from '../core/capturePackage.mjs'
+import { entryExists } from '../core/entryExists.mjs'
 import { lineLogOf } from '../core/textSafe.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
 import { openDeletions } from '../core/relatePackage.mjs'
 import { isPrimaryCore } from '../stores/conceptSelection.mjs'
 import { saveNoTopCache } from '../stores/contentCache.mjs'
 import { evidenceSnapshot, persistMechanical, recordOf, renderOf, repairCore, writeProjections } from '../stores/coreProjection.mjs'
-import { clearDirty, coreMdFileOf, regenHeldOf } from '../stores/coreResume.mjs'
+import { clearDirty, coreMdFileOf, hasMarker, regenHeldOf } from '../stores/coreResume.mjs'
 import { citedNotesOf, essenceNeedOf, releaseHeld, withdrawSources, withdrawnOf } from '../stores/coreState.mjs'
 import { EDGE_SEEN_FILE, EXTRACT_LEDGER_SHAPES, IMPACT_LEDGER_FILE, IMPACT_RETRY_FILE, readLedgerJson, saveLedgerJson } from '../stores/extractFiles.mjs'
 import { EXTRACT_API_HINT } from '../stores/extractHolds.mjs'
@@ -97,6 +98,7 @@ export function consumeRegenIntents(env, log) {
  * @param {Object} log 輸入日誌
  * @param {Object} stat 輸入本段統計(累計 repaired、maintainFailed)
  * @returns {Promise} 回傳 Promise，resolve 回傳 undefined
+ * @throws {Error} 標記目錄讀不到時拋出(本輪之提煉段不續行)
  * @example
  * need test in nodejs.
  *
@@ -107,7 +109,8 @@ export async function redoDirtyProjections(env, domain, log, stat) {
     log = lineLogOf(log)
     env.redoFailed = new Set()
     env.redoRev = new Map()
-    if (fs.existsSync(env.aux.dirty)) {
+    // 標記目錄讀不到即拋(同列舉失敗):當成沒有標記而續行,首次提煉中斷之核心無記錄,本輪會另配 id 重跑
+    if (hasMarker(env.aux.dirty)) {
         for (const id of fs.readdirSync(env.aux.dirty)) {
             if (env.regenHeld?.hasId(id)) continue
             const rec = env.cores.find((c) => c.id === id)
@@ -180,7 +183,7 @@ function finishImpact(env, log, stat) {
         if (badRecs.length) log.warn(`提煉維護失敗[關聯影響留待]：${badRecs.length} 個核心之留待未能重算（${badRecs.slice(0, 3).join('、')}），原樣留待下輪`)
         saveLedgerJson(path.join(state, IMPACT_RETRY_FILE), Object.keys(retry).length ? retry : null)
         stat.impactRetryCores = Object.keys(retry).length
-        saveLedgerJson(path.join(state, EDGE_SEEN_FILE), edgeSnapshotOf(im.edges, env.at))
+        saveLedgerJson(path.join(state, EDGE_SEEN_FILE), edgeSnapshotOf(im.edges, env.at, im.swaps))
         if (im.baseline) log.info(`提煉關聯影響：${im.snapshotCorrupt ? '快照損壞已隔離，' : '首見，'}以現行 ${im.edges.length} 條邊建立快照（本輪不產事件）`)
         else if (im.events.length) log.info(`提煉關聯影響：事件 ${im.events.length} 則；夥伴候選 +${stat.impactCandidates}、關聯變更重審 ${stat.impactRecheck}、移出候選 ${stat.impactDropped}${stat.impactRetryCores ? `；${stat.impactRetryCores} 個核心未能處置，事件留待下輪` : ''}`)
     }
@@ -397,7 +400,7 @@ export async function maintainCores(env, domain, log, stat, k) {
             const ev0 = evidenceSnapshot(s)
             if (domain.evidence?.apply) domain.evidence.apply(s, env.notesById)
             const hash = renderOf(s, domain, env, rec.id).hash
-            const projChanged = evidenceSnapshot(s) !== ev0 || hash !== (s.renderHashes || []).slice(-1)[0] || !fs.existsSync(rec.file)
+            const projChanged = evidenceSnapshot(s) !== ev0 || hash !== (s.renderHashes || []).slice(-1)[0] || !entryExists(rec.file, '核心 md')
             if (projChanged && !touched) stat.projected++
             if (touched || projChanged) s = await persistMechanical(env, domain, { id: rec.id, file: rec.file, state: s, expectRev: before.rev, before, touched: revivedIds })
             // ③″之處置已落盤(或無變更)才算本核心已處置:列入影響帳;未達此處者(例外、壞檔)之事件留待下輪

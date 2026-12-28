@@ -43,16 +43,18 @@ export function edgeSigOf(e) {
  *
  * @param {Array} edges 輸入現行全部邊
  * @param {String} at 輸入時刻
- * @returns {Object} 回傳 { v:1, at, edges:{ 邊 id: 簽章 } }
+ * @param {Object} [swaps] 輸入前次快照之 swaps(關聯之存量處置經 edgeSeenSyncOf 換過之值 { 邊 id:{ from, to } });只留 to 仍為現值者
+ * @returns {Object} 回傳 { v:1, at, edges:{ 邊 id: 簽章 }, swaps?(有仍成立者才帶) }
  * @example
  * const snap = edgeSnapshotOf([{ id: 'a|b', from: 'a', to: 'b', type: '延伸深化', reason: '理由' }], '2026-09-01T00:00:00+08:00')
  * console.log(snap.at, Object.keys(snap.edges))
  * // => 2026-09-01T00:00:00+08:00 [ 'a|b' ]
  */
-export function edgeSnapshotOf(edges, at) {
+export function edgeSnapshotOf(edges, at, swaps) {
     const out = {}
     for (const e of isarr(edges) ? edges : []) if (str(e?.id)) out[e.id] = edgeSigOf(e)
-    return { v: 1, at: str(at), edges: out }
+    const kept = Object.entries(isobj(swaps) ? swaps : {}).filter(([id, w]) => typeof w?.to === 'string' && w.to === out[id])
+    return { v: 1, at: str(at), edges: out, ...(kept.length ? { swaps: Object.fromEntries(kept) } : {}) }
 }
 
 /**

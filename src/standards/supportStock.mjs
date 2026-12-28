@@ -8,6 +8,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { sha1, cmp, textValueOf as str } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 import { needsCheck } from '../core/relatePackage.mjs'
 import { HASH_FIELD_SEP, TERMINAL_SET, liveSourcesOf, unsupportedOf, withdrawnOf } from '../stores/coreState.mjs'
 import { ES9, claimAssertion } from './supportCheck.mjs'
@@ -81,7 +82,7 @@ export function stockNeedsOf(s, o = {}) {
  * // => [ 'c1:C1', 'c2:C1' ]
  */
 export function pickStock(rows, perRun) {
-    const n = Number.isInteger(perRun) && perRun > 0 ? perRun : 0
+    const n = intOr(perRun, 0)
     if (!n) return []
     return (isarr(rows) ? rows : []).map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.never) - Number(a.x.never) || cmp(String(a.x.cid), String(b.x.cid)) || a.i - b.i).slice(0, n).map((y) => y.x)
 }

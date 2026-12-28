@@ -19,6 +19,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { PANEL_UNSURE, runPanelPage } from '../core/summarizePackage.mjs'
 import { sha1, cmp, textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
+import { cmpTime, intOr } from '../core/readValues.mjs'
 import { HASH_FIELD_SEP, withdrawnOf, dissolveSidesOf } from '../stores/coreState.mjs'
 import { replyObjectOf } from './parse.mjs'
 import { VERDICT_MIN_REASON, NO_MATERIAL_TEXT, verdictFieldsOf, votesByIndexOf, panelCallOf, runPanelPages } from './panelVotes.mjs'
@@ -143,7 +144,8 @@ export function disputeHeldIdsOf(state, o = {}) {
     const out = new Set(o?.held || [])
     for (const [did, at] of o?.waived || []) {
         const d = (isarr(state?.disputes) ? state.disputes : []).find((x) => x.id === did)
-        if (d && str(d.doubt?.at) <= str(at)) out.add(did)
+        // 存疑時刻無法換算者視為最早(cmpTime),仍在豁免之列
+        if (d && cmpTime(d.doubt?.at, at) <= 0) out.add(did)
     }
     return out
 }
@@ -319,7 +321,7 @@ export async function runDisputeCheck(o) {
     const titleOf = isfun(o.titleOf) ? o.titleOf : (nid) => nid
     const seats = isobj(o.seats) ? o.seats : {}
     if (!items.length) return { decisions: new Map(), calls: 0, stopped: false, undecided: [], oversize: [] }
-    const pages = packSupportPages(items, (nid) => String(contentOf(nid) ?? '').length, Number(o.pageChars) > 0 ? Number(o.pageChars) : SUPPORT_PAGE_CHARS)
+    const pages = packSupportPages(items, (nid) => String(contentOf(nid) ?? '').length, intOr(o.pageChars, SUPPORT_PAGE_CHARS))
     return runPanelPages({
         pages,
         runPage: async (page, track) => {

@@ -153,6 +153,7 @@ export function readLedgerJson(file, o = {}) {
  * @param {*} data 輸入資料
  * @param {Object} [o={}] 輸入 { pretty:Boolean(縮排 2;失敗帳用) }
  * @returns {void} 無回傳值(原子寫檔;data 為 null 即刪檔)
+ * @throws {Error} data 不能表為 JSON(undefined、函數、BigInt、循環參照)時拋出(invalid data: …;序列化所拋者為 cause),不動既有之檔;檔刪不掉或寫不進時拋出
  * @example
  * need test in nodejs.
  *
@@ -160,10 +161,21 @@ export function readLedgerJson(file, o = {}) {
  */
 export function saveLedgerJson(file, data, o = {}) {
     if (data === null) {
-        if (fs.existsSync(file)) fs.rmSync(file, { force: true })
+        fs.rmSync(file, { force: true }) // 不存在者不拋;刪不掉者拋(當成已刪則舊帳仍在)
         return
     }
-    writeFileAtomic(file, o.pretty ? `${JSON.stringify(data, null, 2)}\n` : JSON.stringify(data))
+    // 不能表為 JSON 者一律拋同一訊息:undefined、函數等序列化得 undefined(以樣板組字會寫出文字「undefined」而使該帳下次成為壞檔),
+    //   BigInt、循環參照、toJSON 拋錯者由序列化拋出(原錯誤為 cause)
+    let text
+    let cause
+    try {
+        text = JSON.stringify(data, null, o.pretty ? 2 : undefined)
+    }
+    catch (e) {
+        cause = e
+    }
+    if (text === undefined) throw new Error('invalid data: must be a JSON-serializable value', cause === undefined ? undefined : { cause })
+    writeFileAtomic(file, o.pretty ? `${text}\n` : text)
 }
 
 export default { ATTEMPTS_FILE, CONTENT_CACHE_FILE, NO_TOP_CACHE_FILE, EDGE_SEEN_FILE, IMPACT_LEDGER_FILE, IMPACT_RETRY_FILE, PENDING_DROPPED_FILE, REBASELINE_FILE, REGEN_FILE, SYNONYM_STATE_FILE, EXTRACT_STATE_FILES, EXTRACT_LEDGER_CORRUPT_WORD, EXTRACT_LEDGER_SHAPES, extractLedgerCorruptTextOf, readLedgerJson, saveLedgerJson }

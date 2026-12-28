@@ -5,6 +5,7 @@
 // 【衝突型由呼叫端給】衝突型之名屬關聯 domain(conflictType);不給即拋,不退回任何預設詞彙(退回會與提煉段所讀之衝突邊不一致)。
 
 import { cmp, oneline, textValueOf as str } from '../core/capturePackage.mjs'
+import { cmpTime, intOr } from '../core/readValues.mjs'
 
 
 /**
@@ -29,7 +30,7 @@ export function relationContextRows(edges, ctx = {}) {
     const codeOf = typeof ctx.codeOf === 'function' ? ctx.codeOf : () => ''
     const titleOf = typeof ctx.titleOf === 'function' ? ctx.titleOf : (id) => id
     const cited = ctx.cited instanceof Set ? ctx.cited : new Set()
-    const max = Number.isInteger(ctx.max) && ctx.max > 0 ? ctx.max : 40
+    const max = intOr(ctx.max, 40)
     const name = (id) => codeOf(id) || `〈${oneline(titleOf(id) || id, null)}〉${cited.has(id) ? '（核心已引）' : '（非本批）'}`
     const known = (id) => !!codeOf(id) || cited.has(id)
     const seen = new Set()
@@ -45,7 +46,7 @@ export function relationContextRows(edges, ctx = {}) {
         seen.add(key)
         rows.push({ id: str(e?.id), conflict, at: str(e?.updatedAt) || str(e?.createdAt), key, ends: [a, b], enforced: conflict && known(a) && known(b), body: `${name(a)} ↔ ${name(b)}〔${oneline(e?.type, null) || '關聯'}${conflict ? '；衝突' : ''}〕${str(e?.reason) ? `：${oneline(e.reason, null)}` : ''}` })
     }
-    rows.sort((x, y) => Number(y.conflict) - Number(x.conflict) || cmp(y.at, x.at) || cmp(x.key, y.key))
+    rows.sort((x, y) => Number(y.conflict) - Number(x.conflict) || cmpTime(y.at, x.at) || cmp(x.key, y.key))
     let n = 0
     return rows.slice(0, max).map((r) => {
         const label = ctx.label === true && r.enforced ? `R${++n}` : ''

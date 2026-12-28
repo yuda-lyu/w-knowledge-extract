@@ -6,7 +6,6 @@
 // 【逐棒日誌】各棒之 onCall(aiCallLogOf;3+3、待審、各專步與同義專步同一份):失敗之嘗試 WARN、成交 INFO、全鏈失敗 WARN。
 // 【失敗帳之欄位】MODES(鍵式只此一份):一般差量、整併、待審裁決用 tries;僅重審、本質與判定小組專步另立欄位,供退避(backoffDaysOf)。
 
-import fs from 'fs'
 import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
@@ -20,9 +19,9 @@ import { coreForKey } from '../stores/conceptSelection.mjs'
 import { bodyHashOf } from '../stores/contentCache.mjs'
 import { commitBatch } from '../stores/coreDelta.mjs'
 import { highWater, knownHashesOf, newCoreIdOf, nextRenderHashes, programWriteProblems, recordOf, renderOf, repairCore, settleTwins, writeProjections } from '../stores/coreProjection.mjs'
-import { clearDirty, coreMdFileOf, markDirty } from '../stores/coreResume.mjs'
+import { clearDirty, coreMdFileOf, diskMdHashOf, markDirty } from '../stores/coreResume.mjs'
 import { OFFTOPIC_REASON, TERMINAL_SET, citedNotesOf, emptyState, essenceNeedOf, findItem, holdItems, liveSourcesOf, withdrawnOf } from '../stores/coreState.mjs'
-import { ARCHIVE_TAGS, hasCoreArchive, mdHashOf, nextRevOf } from '../stores/coreStore.mjs'
+import { ARCHIVE_TAGS, hasCoreArchive, nextRevOf } from '../stores/coreStore.mjs'
 import { PENDING_DROPPED_FILE } from '../stores/extractFiles.mjs'
 import { LEDGER_ERROR_CHARS } from '../stores/extractLedger.mjs'
 import { markExtracted } from '../stores/noteFacts.mjs'
@@ -256,7 +255,7 @@ export const mwLoadState = () => defineMw({
                 const was = state.rev
                 const raised = highWater(clone(state), record)
                 // 磁碟 md 為較新之投影(回滾後):其雜湊記入已知集(repairCore 同法),否則重建投影時被當手改另存並發須見之 WARN
-                const diskHash = fs.existsSync(file) ? mdHashOf(fs.readFileSync(file, 'utf8')) : ''
+                const diskHash = diskMdHashOf(file)
                 if (diskHash && !(raised.renderHashes || []).includes(diskHash)) raised.renderHashes = [...new Set([...(raised.renderHashes || []).slice(-1), diskHash])]
                 const bad = programWriteProblems(state, raised)
                 if (bad.length) {
@@ -286,13 +285,13 @@ export const mwLoadState = () => defineMw({
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Integer} [opt.notesPerTarget] 輸入每批篇數，未給則用 settings.extract.notesPerConcept
  * @returns {Object} 回傳 defineMw 產物
- * @throws {Error} notesPerTarget 給了而非正整數時拋出(建立時)
+ * @throws {Error} opt 給了而非一般物件、notesPerTarget 給了而非正整數時拋出(建立時)
  * @example
  * need test in nodejs.
  *
  * const mw = mwSelectNotes({ notesPerTarget: 3 })
  */
-export const mwSelectNotes = (opt = {}) => selectNotesOf(countOf(strictReader('mwSelectNotes', isobj(opt) ? opt : {}), 'notesPerTarget', null))
+export const mwSelectNotes = (opt = {}) => selectNotesOf(countOf(strictReader('mwSelectNotes', opt), 'notesPerTarget', null))
 
 /**
  * selectNotes 錨點之本體(每批篇數已檢核)

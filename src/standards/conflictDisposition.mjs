@@ -13,6 +13,7 @@
 //   故管線每輪維護以同一判定回頭檢查(es5ReopenOf):無處置結構且未交 RS4 核對者自已見移出,由重審項之新衝突重新呈現,收尾走原有機制(起草處置、
 //   宣告非對立交 RS4、逾次交 RS4)。
 
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { OFFTOPIC_REASON, TERMINAL_SET, withdrawnOf } from '../stores/coreState.mjs'
 import { textValueOf as str } from '../core/capturePackage.mjs'
 import { intakeLineOf } from '../core/textSafe.mjs'
@@ -34,7 +35,7 @@ export const CONFLICT_DISPOSITIONS = ['立爭議', '併入爭議', 'contested', 
  */
 export function normalizeConflictDecl(list) {
     return (Array.isArray(list) ? list : [])
-        .filter((x) => x && typeof x === 'object')
+        .filter((x) => isPlainObj(x))
         .map((x) => ({ edge: str(x.edge).toUpperCase(), disposition: str(x.disposition), reason: intakeLineOf(str(x.reason), 300) }))
         .filter((x) => /^R\d+$/.test(x.edge) && CONFLICT_DISPOSITIONS.includes(x.disposition))
 }

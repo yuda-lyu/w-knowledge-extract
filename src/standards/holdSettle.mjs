@@ -6,14 +6,13 @@
 // 【環境】各函數取提煉段之本段環境(env:stores.holds、stores.checks、at、promptId、notesById、noteKeyOf、supportCheck、store、cores、
 //   disputeHeld、disputeWaived)。
 
-import fs from 'fs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { count, holdKey, listHolds, oneline, pipelineDueOf, putHold, resolveHold, textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
 import { lineLogOf } from '../core/textSafe.mjs'
 import { RS4, checkKey, queueConflictCheck, recordCheck } from '../core/relatePackage.mjs'
 import { CORE_STATUS } from '../stores/conceptSelection.mjs'
-import { dirtyFileOf } from '../stores/coreResume.mjs'
+import { hasDirty } from '../stores/coreResume.mjs'
 import { TERMINAL_SET, citedNotesOf } from '../stores/coreState.mjs'
 import { CORE_HOLD_OBJECT, ES15, EXTRACT_HOLD_NEXT, HOLD_STALE_HOW_PREFIX, HOLD_UNDO_HOW, extractHoldDeadlineOf, itemOidOf, parseItemOid } from '../stores/extractHolds.mjs'
 import { ES14, ES14_OBJECT } from './disputeCheck.mjs'
@@ -205,7 +204,8 @@ export async function compensateHolds(env, ctx, concept, undo) {
  * 清掃已不適用之未結待判(維護段;置於重送名單之前——否則落盤未完成之假待判會被重送):逐類判準——
  *   筆記層(ES15、ES9):核心不在／落盤未完成(登錄之 rev 大於現 rev)／筆記已刪除／(ES15)已被存活條目引用;爭議(ES14):核心不在／落盤未完成／爭議不存在／
  *   終態／已不存疑;主張層(ES9 存量、ES8):核心不在／落盤未完成／主張不存在／終態;核心(存量處置):核心不在。結案方式以 HOLD_STALE_HOW_PREFIX 起頭。
- *   「核心不在」＝已併入,或無記錄且無狀態檔、無投影未完成之標記(首次提煉中斷於寫記錄之前者只有後二者);打掉重練未完成者(env.regenHeld)不動,由續作結案。
+ *   「核心不在」＝已併入,或無記錄且無狀態檔、無投影未完成之標記(首次提煉中斷於寫記錄之前者只有後二者;標記讀不到者不判不在,告警後留待下輪);
+ *   打掉重練未完成者(env.regenHeld)不動,由續作結案。
  *   核心狀態走四態分流表(可讀者判;讀不了者不動),載入結果放 env.stateCache 供維護段重用(維護段用畢即清)
  *
  * @param {Object} env 輸入本段環境(stores.holds、store、cores、aux、notesById、at、regenHeld?、redoRev?)
@@ -240,7 +240,15 @@ export async function sweepStaleHolds(env, log, stat) {
     const coreGone = (coreId) => {
         const rec = byCore.get(coreId)
         if (rec) return rec.status === CORE_STATUS.merged
-        return loadOf(coreId).status === 'missing' && !fs.existsSync(dirtyFileOf(env.aux, coreId))
+        if (loadOf(coreId).status !== 'missing') return false
+        try {
+            return !hasDirty(env.aux, coreId)
+        }
+        catch (e) {
+            // 標記讀不到:不判核心已不在——結案後即不再出現,誤結者無從得知;留待下輪
+            log.warn(`提煉維護失敗[${coreId}]：待判清掃未判其核心是否仍在，留待下輪：${oneline(e?.message, 200)}`)
+            return false
+        }
     }
     for (const h of await listHolds(holds, { status: 'open' })) {
         const { coreId, id: sub } = parseItemOid(h.oid)

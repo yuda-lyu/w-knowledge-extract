@@ -92,13 +92,15 @@ describe('unit-extract-rollback', function() {
 
         it('找不到概念 → no-core(notFound);conceptArg 非字串 → 同形拒絕', async () => {
             const r = await withStores(flow, (s) => rollbackCore(s, '不存在之概念', { dirs: dirs(), domain: flow.info().domains.extract }))
-            assert.deepEqual([r.ok, r.refused, r.notFound], [false, ROLLBACK_REFUSED.noCore, true])
+            assert.deepEqual([r.ok, r.refused, r.notFound, r.messages], [false, ROLLBACK_REFUSED.noCore, true, ['找不到概念「不存在之概念」的核心知識']])
             const r2 = await withStores(flow, (s) => rollbackCore(s, undefined, { dirs: dirs(), domain: flow.info().domains.extract }))
             assert.deepEqual([r2.ok, r2.refused], [false, ROLLBACK_REFUSED.noCore])
         })
 
         it('toVersion 非非負整數 → to-version-invalid', async () => {
-            for (const v of [-1, 1.5, '1', true, NaN]) await refuse({ toVersion: v }, 'to-version-invalid', /toVersion 須為非負整數/)
+            for (const v of [-1, 1.5, '1.5', 'x', '', true, [1], NaN]) await refuse({ toVersion: v }, 'to-version-invalid', /toVersion 須為非負整數/)
+            const dry = await roll({ toVersion: '1', dryRun: true })
+            assert.deepEqual([dry.ok, dry.toVersion], [true, 1], '整數收數字字串')
             const echo = await roll({ toVersion: 'ZZ-INPUT-ECHO' })
             assert.ok(!echo.messages.join('｜').includes('ZZ-INPUT-ECHO'), '訊息不回顯輸入值(輸入參數之檢測機制)')
         })

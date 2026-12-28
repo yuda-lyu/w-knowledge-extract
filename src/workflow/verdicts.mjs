@@ -6,7 +6,8 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { DISPUTE_OPS, OFFTOPIC_REASON, REF_FIELDS, TERMINAL_SET, findItem, withdrawnOf } from '../stores/coreState.mjs'
-import { cutAtChar, oneline, textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
+import { cutAtChar, oneline, sameValue, textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 import { rejectKindOf, DROP_REASON_KINDS, DOUBT_REASON_KINDS } from '../core/rejectKinds.mjs'
 
 /** 終審剔除之理由(列舉);「性質標錯」指操作類別用錯(如應立爭議卻寫成取代或待解問題),標籤錯誤以 fix 改正 */
@@ -62,7 +63,7 @@ function refFields(o) {
  * 套用終審裁決(逐操作:keep／drop／doubt／fix;於配號前套用,故不產生跳號)——終審不得新增操作,fix 不得增加出處
  *
  * @param {Object} delta 輸入送終審之差量 { ops:[...] }
- * @param {Array} verdicts 輸入裁決 [{ i, action:'keep'|'drop'|'doubt'|'fix', reason?, note?, fields? }]，未裁決之操作視為 keep；
+ * @param {Array} verdicts 輸入裁決 [{ i(收數字字串), action:'keep'|'drop'|'doubt'|'fix', reason?, note?, fields? }]，未裁決之操作視為 keep；
  *   doubt(存疑)只適用於爭議類操作:照保留並帶 _doubt,由 applyDelta 記於爭議;爭議類之 drop＋「非對立」視同 doubt
  * @param {Object} [opt={}] 輸入設定物件，非物件視為{}(保留供擴充)
  * @returns {Object} 回傳 { delta:{ ops }(保留與修正者,各帶 _i＝差量原序號), dropped:Array({index,op,reason,note,sources,ref,kind(型別碼;core/rejectKinds 之 acceptDropped 組)}), fixed:Array(index),
@@ -82,14 +83,16 @@ export function applyVerdicts(delta, verdicts, opt = {}) {
     const verdictRejected = []
     // 同一操作重複裁決:兩份相同(逐欄)取首;不同即皆作廢(按未裁決;終審 §3 D5j——不以先後定優劣)
     const voided = new Set()
-    for (const v of isarr(verdicts) ? verdicts : []) {
-        const i = v?.i
-        if (!Number.isInteger(i) || i < 0 || i >= ops.length) {
-            verdictRejected.push({ i, reason: 'i 無效' })
+    for (const raw of isarr(verdicts) ? verdicts : []) {
+        // 編號收數字字串(模型常寫成 "0");轉數字後才比對兩份,欄位之先後不算不同
+        const i = intOr(raw?.i, -1, 0)
+        if (i < 0 || i >= ops.length) {
+            verdictRejected.push({ i: raw?.i, reason: 'i 無效' })
             continue
         }
+        const v = { ...raw, i }
         if (byI.has(i)) {
-            if (JSON.stringify(byI.get(i)) === JSON.stringify(v)) continue
+            if (sameValue(byI.get(i), v)) continue
             if (!voided.has(i)) {
                 voided.add(i)
                 verdictRejected.push({ i, reason: '同一操作重複裁決且內容不同（皆作廢，按未裁決）' })

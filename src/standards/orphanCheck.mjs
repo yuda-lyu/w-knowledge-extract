@@ -19,6 +19,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { PANEL_UNSURE, PANEL_WHY, panelSeats, runPanelPage } from '../core/summarizePackage.mjs'
 import { cutAtChar, sha1, textValueOf as str, uniq } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 import { needsCheck } from '../core/relatePackage.mjs'
 import { HASH_FIELD_SEP, TERMINAL_SET, unsupportedOf, withdrawnOf } from '../stores/coreState.mjs'
 import { itemOidOf } from '../stores/extractHolds.mjs'
@@ -170,19 +171,20 @@ export const parseOrphanChecks = (s) => replyObjectOf(s, ['checks'], checkOrphan
  *
  * @param {Array} notes 輸入筆記 id
  * @param {Function} sizeOf 輸入 (筆記 id)=>字數
- * @param {Integer} cap 輸入每頁上限
+ * @param {Integer} [cap=SUPPORT_PAGE_CHARS] 輸入每頁上限(字數);未給或非正整數用預設(不變成不分頁)
  * @returns {Array} 回傳頁陣列(筆記 id 陣列)
  * @example
  * console.log(packOrphanPages(['n1', 'n2', 'n3'], (id) => ({ n1: 400, n2: 400, n3: 900 })[id], 1000))
  * // => [ [ 'n1', 'n2' ], [ 'n3' ] ]
  */
 export function packOrphanPages(notes, sizeOf, cap) {
+    const limit = intOr(cap, SUPPORT_PAGE_CHARS)
     const pages = []
     let cur = []
     let size = 0
     for (const n of isarr(notes) ? notes : []) {
         const add = Number(sizeOf(n)) || 0
-        if (cur.length && size + add > cap) {
+        if (cur.length && size + add > limit) {
             pages.push(cur)
             cur = []
             size = 0
@@ -229,7 +231,7 @@ export async function runOrphanCheck(o) {
     const contentOf = isfun(o.contentOf) ? o.contentOf : () => null
     const titleOf = isfun(o.titleOf) ? o.titleOf : (nid) => nid
     const seats = isobj(o.seats) ? o.seats : {}
-    const queue = packOrphanPages(isarr(o.notes) ? o.notes : [], (nid) => String(contentOf(nid) ?? '').length, Number(o.pageChars) > 0 ? Number(o.pageChars) : SUPPORT_PAGE_CHARS)
+    const queue = packOrphanPages(isarr(o.notes) ? o.notes : [], (nid) => String(contentOf(nid) ?? '').length, o.pageChars)
     const perItem = new Map(items.map((it) => [it.key, []])) // key → [{ d, label }](同鍵之項各頁各收一列)
     let calls = 0
     let pages = 0

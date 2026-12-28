@@ -24,6 +24,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { normalizeConcept, noteConceptsOf, noteCreatedMsOf, cmp } from '../core/capturePackage.mjs'
+import { cmpTime } from '../core/readValues.mjs'
 import { SUMMARIZE_VOCAB_DEFAULT } from '../core/summarizePackage.mjs'
 import { isRelated } from '../core/relatePackage.mjs'
 import { EXTRACT_DEFAULT } from '../core/extractSettings.mjs'
@@ -95,7 +96,7 @@ export function coreForKey(cores, scope, key) {
     if (!list.length) return null
     list.sort((a, b) => (b.version || 0) - (a.version || 0) ||
         (b.noteCount || 0) - (a.noteCount || 0) ||
-        cmp(String(b.updatedAt || ''), String(a.updatedAt || '')) ||
+        cmpTime(b.updatedAt, a.updatedAt) ||
         cmp(String(a.id || ''), String(b.id || '')))
     return list[0]
 }

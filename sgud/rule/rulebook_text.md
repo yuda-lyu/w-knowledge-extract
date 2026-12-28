@@ -20,7 +20,7 @@
 
 | 類 | 指令 → 站點數 | 歸類 |
 |---|---|---|
-| 日誌 | `node test/tools/textSites.mjs log` → 158 | 該站點所用之變數於同檔包裝 100；為函數參數而由已包裝之呼叫端傳入 58（`LOG_GIVEN` 逐檔、逐來源列傳入者；直接匯入 `standards/stockFix`、`bench/extractBench` 者之 logger 由呼叫者自備）；須處理 0 |
+| 日誌 | `node test/tools/textSites.mjs log` → 159 | 該站點所用之變數於同檔包裝 101；為函數參數而由已包裝之呼叫端傳入 58（`LOG_GIVEN` 逐檔、逐來源列傳入者；直接匯入 `standards/stockFix`、`bench/extractBench` 者之 logger 由呼叫者自備）；須處理 0 |
 | 截字 | `node test/tools/textSites.mjs cut` → 138 | 陣列 101；程式自產之字串 32；只供比對 3；切點為標點 2；須處理 0（截外來文字者皆為 `cutAtChar`／`intakeLineOf`，不在此列） |
 | 提示詞與 md 之插值 | `node test/tools/textSites.mjs interp` → 563 | 程式列舉、編號、已組成之段落 395；已壓行 158；只作內容鍵或去重鍵 3；`JSON.stringify` 2；刻意多行 5；須處理 0 |
 | 核心 md 之清單項目 | `node test/tools/textSites.mjs item` → 23 | 標記之後為編號、連結或固定標籤者 22（值不在起首）；值在起首而經 `mdBlockTextOf` 者 1（相關概念）；須處理 0。值獨立成段者另有本質 1 處，亦經 `mdBlockTextOf`；分身轉址頁無清單 |

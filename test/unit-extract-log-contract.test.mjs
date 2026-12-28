@@ -217,6 +217,7 @@ const siteTable = (c) => [
     // 維護失敗:逐核心、內容鍵快取、推定判定快取、關聯影響收尾、關聯影響留待(逐核心隔離)、投影補做(逐核心隔離)
     { file: 'stages/extractMaintain.mjs', has: '提煉維護失敗[', n: 5, cls: 'must' },
     { file: 'stores/contentCache.mjs', has: '提煉維護失敗[', n: 1, cls: 'must' },
+    { file: 'standards/holdSettle.mjs', has: '提煉維護失敗[', n: 1, cls: 'must' },
     // 狀態已寫入而上一版未能更新(寫入仍算完成;上一版維持更早之一份)
     { file: 'stores/coreStore.mjs', has: '提煉維護失敗[', n: 1, cls: 'must' },
     { file: 'stages/extractMaintain.mjs', has: '提煉出處懸空：', n: 1, cls: 'must' },

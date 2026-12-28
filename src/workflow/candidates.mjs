@@ -16,6 +16,7 @@
 //   所引候選只要有一條帶該欄,仍逐條比對(混引孤兒不放寬)。補上之目標是否存在,交其後 closeRefs(輸出已定義或自候選取回)與 applyDelta(既有編號須存在、@名須已定義)守門。
 //   必填目標欄位(id、into、dispute)不在此列:候選皆缺者是格式不合之候選(試套已拒),整合員不得替破壞性操作(retract、contest 等)自訂目標,照舊逐條比對而拒。
 
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { applyDelta } from '../stores/coreDelta.mjs'
 import { normalizeConflictDecl } from '../standards/conflictDisposition.mjs'
 import { containment, mutualContainment, sameSubstance } from '../guards/similarity.mjs'
@@ -66,7 +67,7 @@ export function remapRefs(op, map) {
  * // => [ [ 'a2_1', 'a2_r0', undefined ], [ 'a2_2', undefined, [ '@a2_r0' ] ] ]
  */
 export function prefixCandidate(delta, seat, state) {
-    const raw = (Array.isArray(delta?.ops) ? delta.ops : []).filter((o) => o && typeof o === 'object')
+    const raw = (Array.isArray(delta?.ops) ? delta.ops : []).filter((o) => isPlainObj(o))
     const names = new Set(raw.map((o) => str(o.ref)).filter((r) => r && !findItem(state, r)))
     const ops = raw.map((o, n) => {
         const op = clone(o)
@@ -167,7 +168,7 @@ export function programUnion(cands, votes) {
         if (rep.op === 'related_add') merged.concepts = uniq(group.flatMap((g) => strs(g.concepts)))
         if (rep.op === 'dispute_update') {
             const seen = new Set()
-            const sides = group.flatMap((g) => (Array.isArray(g.sides_add) ? g.sides_add : [])).filter((sd) => sd && typeof sd === 'object').filter((sd) => (seen.has(str(sd.position)) ? false : (seen.add(str(sd.position)), true)))
+            const sides = group.flatMap((g) => (Array.isArray(g.sides_add) ? g.sides_add : [])).filter((sd) => isPlainObj(sd)).filter((sd) => (seen.has(str(sd.position)) ? false : (seen.add(str(sd.position)), true)))
             if (sides.length) merged.sides_add = sides.map(clone)
             const note = group.map((g) => str(g.note)).sort((a, b) => b.length - a.length)[0]
             if (note) merged.note = note
@@ -273,7 +274,7 @@ function viaProblemOf(op, via, byOid, sameTarget) {
 export function validateVia(ops, byOid) {
     const items = []
     for (const op0 of Array.isArray(ops) ? ops : []) {
-        if (!op0 || typeof op0 !== 'object') continue
+        if (!isPlainObj(op0)) continue
         const op = clone(op0)
         const via = strs(op.via).filter((x) => byOid.has(x))
         delete op.via

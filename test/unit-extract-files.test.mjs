@@ -188,6 +188,13 @@ describe('unit-extract-files', function() {
         fs.writeFileSync(path.join(coreAuxDirs(split).prev, `${b.id}.state.prev.json`), valid(b.id))
         fs.writeFileSync(path.join(split.coreState, `${b.id}.state.json`), '{壞檔')
         assert.notEqual(newCoreIdOf(t, [], split).id, b.id, '壞檔而 .prev 救得回(recovered)→ 占用')
+        // 沒有狀態檔而核心 md 在、或只有記錄者亦為占用(投影不可無聲覆寫)
+        const third = { core: `${TMP}/id3/core`, state: `${TMP}/id3/state` }
+        fs.mkdirSync(third.core, { recursive: true })
+        const c = newCoreIdOf(t, [], third)
+        assert.notEqual(newCoreIdOf(t, [{ id: c.id, concept: '他', scope: 'concept', status: 'active' }], third).id, c.id, '只有記錄 → 占用')
+        fs.writeFileSync(path.join(third.core, `${c.id}.md`), 'x')
+        assert.notEqual(newCoreIdOf(t, [], third).id, c.id, '只有核心 md → 占用')
     })
 
     it('重審預覽:需關聯 domain(衝突型)——缺即拋;壞檔可自上一版還原者照列其重審項(與提煉段同一組目錄)', async () => {

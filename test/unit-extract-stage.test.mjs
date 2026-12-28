@@ -1305,7 +1305,9 @@ describe('unit-extract-stage', function() {
         const s2 = readState(env, rec.id)
         assert.deepEqual([s2.claims.find((c) => c.id === q2.id).status, s2.claims.find((c) => c.id === q3.id).status], ['active', 'retracted'])
         // 續作:主張已 active 而紀錄為使用者裁示(模擬前次於落盤後、結案前中斷:待判仍開)→ 只結案待判
-        await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '前次未結之待判', next: 'n', owner: 'user' }, '2026-10-02T06:00:00+08:00')
+        const ruledHash = (await env.stores.checks.select()).find((c) => c.id === `claim:${rec.id}:${q2.id}`).hash
+        assert.ok(ruledHash, '前提:裁示紀錄載受檢雜湊')
+        await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '前次未結之待判', next: 'n', owner: 'user', ctx: { hash: ruledHash } }, '2026-10-02T06:00:00+08:00')
         const again = await reviveClaims(deps, { core: rec.id, ids: [q2.id], by: '王小明', ruling: '原文支持' })
         assert.deepEqual([again.ok, again.revived, again.resumed, again.holdsResolved, again.errors], [true, [], [q2.id], [`claim:${rec.id}:${q2.id}:ES9`], []], '「主張已 active 且檢核紀錄 seats 為 user 者,跳過寫入、只結案待判」')
         assert.equal(readState(env, rec.id).rev, s2.rev, '續作不落盤')
@@ -1679,9 +1681,9 @@ describe('unit-extract-stage', function() {
 
         const log = nullLogger()
 
-        it('stageExtract:opt 非物件視為{},不拋錯;席位不合 3+3 拋錯;缺關聯 domain → 本輪任何寫入前即拋;有效輸入(無合格概念/類別)行為不變', async () => {
-            const bad = stageExtract('not-object')
-            assert.equal(typeof bad.run, 'function')
+        it('stageExtract:opt 給了而非一般物件即拋(建立時),未給者照常;席位不合 3+3 拋錯;缺關聯 domain → 本輪任何寫入前即拋;有效輸入(無合格概念/類別)行為不變', async () => {
+            for (const v of ['not-object', 1, true, [], () => {}]) assert.throws(() => stageExtract(v), { message: 'invalid opt: must be a readable object' }, String(v))
+            for (const v of [undefined, null, {}]) assert.equal(typeof stageExtract(v).run, 'function', String(v))
 
             const dirs = { state: `${TMP}/extract/state`, core: `${TMP}/extract/core`, coreState: `${TMP}/extract/core-state` }
             const seats = { drafters: [{ use: 'd1' }, { use: 'd2' }, { use: 'd3' }], integrate: { use: 'i' }, audit: { use: 'a' }, revise: { use: 'r' }, accept: { use: 'c' } }
@@ -1705,8 +1707,9 @@ describe('unit-extract-stage', function() {
             await assert.rejects(() => stageExtract({}).run({ deps: { ...deps, settings: { extract: { ai: { judge: { use: 'x' } } } } }, log }), /settings\.extract\.ai 含不認得之鍵：judge/)
         })
 
-        it('逐核心動作環:opt 非物件皆視為{},不拋錯;名稱即 hook 錨點', () => {
-            const mws = [mwLoadState('x'), mwSelectNotes('x'), mwPass('x'), mwRenderState('x'), mwPersistState('x')]
+        it('逐核心動作環:名稱即 hook 錨點;讀選項者(selectNotes)之 opt 給了而非一般物件即拋,不讀選項者不看其參數', () => {
+            assert.throws(() => mwSelectNotes('x'), { message: 'invalid opt: must be a readable object' })
+            const mws = [mwLoadState('x'), mwSelectNotes(null), mwPass('x'), mwRenderState('x'), mwPersistState('x')]
             assert.deepEqual(mws.map((m) => m.name), ['loadState', 'selectNotes', 'pass', 'renderState', 'persistState'])
         })
     })

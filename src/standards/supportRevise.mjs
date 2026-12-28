@@ -17,6 +17,7 @@ import { NO_MATERIAL_TEXT } from './panelVotes.mjs'
 import { replyObjectOf } from './parse.mjs'
 import { opSidesOf } from '../stores/coreState.mjs'
 import { textValueOf as str, textListOf as strs, uniq, jsonClone as clone } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 
 
 /** 可修訂之斷言種類 */
@@ -177,7 +178,7 @@ export async function runSupportRevise(o) {
     const targets = isarr(o.targets) ? o.targets : []
     const contentOf = isfun(o.contentOf) ? o.contentOf : () => null
     const titleOf = isfun(o.titleOf) ? o.titleOf : (nid) => nid
-    const cap = Number(o.pageChars) > 0 ? Number(o.pageChars) : SUPPORT_PAGE_CHARS
+    const cap = intOr(o.pageChars, SUPPORT_PAGE_CHARS)
     const fixes = new Map()
     if (!targets.length || !o.seat || !isfun(o.buildPrompt)) return { fixes, calls: 0, stopped: false, skipped: targets.map((x) => x.it.key) }
     // 材料:修訂項連同其出處入同一頁;放不下者不送(不截斷材料)

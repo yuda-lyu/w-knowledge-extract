@@ -72,6 +72,7 @@ describe('unit-extract-ops', function() {
             // 預演:列計畫、不寫
             const d = await regenCore(stores, '風險', { dirs, stamp: 'T1', dryRun: true })
             assert.deepEqual([d.ok, d.dryRun, d.archived, d.plan.record, d.plan.holds, d.plan.stamp, !!d.plan.state, !!d.plan.prev, !!d.plan.md], [true, true, [], true, [], 'T1', true, true, true], '「opt.dryRun:只回 plan,不寫任何東西」')
+            assert.deepEqual([d.plan.state, d.plan.prev, d.plan.md].filter((x) => x.includes('\\')), [], '路徑以斜線分隔')
             assert.ok(fs.existsSync(coreFile) && await cores.get('core1') && !fs.existsSync(`${dirs.state}/extract-regen.json`), '預演未寫')
             const r = await regenCore(stores, '風險', { dirs, stamp: 'T1', by: '王小明' })
             assert.equal(r.ok, true)
@@ -99,10 +100,12 @@ describe('unit-extract-ops', function() {
             const r = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
             assert.deepEqual([r.ok, r.notFound, r.concept, r.version, r.availableNotes], [true, false, '甲', null, 1], '記錄不在而有未完成之意圖 → 續作(非 notFound)')
             assert.deepEqual(r.archived, [`${dirs.state}/core/archive/k.md.regen-T7.md`], '沿用意圖之時戳,封存殘留之 md')
-            assert.match(r.messages[0], /前次重練（T7）中斷於刪記錄之後，續作/)
+            assert.equal(r.messages[0], '概念「甲」：前次重練（T7）中斷於刪記錄之後，續作；可用筆記 1 篇')
+            assert.equal(r.messages.some((m) => m.includes('不能作檔名')), false, '意圖之時戳可用者不說改用新時戳')
             const it = JSON.parse(fs.readFileSync(`${dirs.state}/extract-regen.json`, 'utf8')).cores.k
             assert.deepEqual([it.done, it.stamp, it.at], [true, 'T7', '2026-10-01T00:00:00+08:00'])
-            // 撞名:同 id 同時戳再封存 → -1 序號
+            // 撞名:同 id 同時戳再封存 → -1 序號(意圖已由管線消化者才再重練)
+            fs.rmSync(`${dirs.state}/extract-regen.json`)
             fs.writeFileSync(coreFile, '# 再來', 'utf8')
             await stores.cores.insertNew([{ id: 'k', concept: '甲', scope: 'concept', version: 1, noteCount: 1, file: coreFile }])
             const r2 = await regenCore(stores, '甲', { dirs, stamp: 'T7' })
@@ -111,7 +114,7 @@ describe('unit-extract-ops', function() {
         })
     })
 
-    it('regenCore:預演之說明列檔數、記錄數與待判之未結、已豁免數(續作而記錄不在者記錄 0 筆);已完成之意圖不續作(notFound);記錄無 scope 者意圖記為 concept', async () => {
+    it('regenCore:預演之說明列檔數、記錄數與待判之未結、已豁免數(續作而記錄不在者記錄 0 筆);已完成之意圖不續作(alreadyDone),管線消化後記錄不在者為 notFound;記錄無 scope 者意圖記為 concept', async () => {
         const dirs = { core: `${TMP}/regen3/core`, state: `${TMP}/regen3/state` }
         const at = '2026-10-01T00:00:00+08:00'
         const intentFile = `${dirs.state}/extract-regen.json`
@@ -129,12 +132,37 @@ describe('unit-extract-ops', function() {
         assert.equal(d.messages.at(-1), '預演：將封存 1 檔、刪記錄 0 筆、結案待判 3 則（未結 2、已豁免 1）；未寫入')
         assert.deepEqual(d.plan.holds, ['claim:k:C1:ES9', 'claim:k:C2:ES9', 'claim:k:C3:ES9'])
         writeIntent(true)
+        const again = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
+        assert.deepEqual([again.ok, again.alreadyDone, again.notFound], [true, true, false], '意圖已完成而待消化:不是找不到')
+        fs.rmSync(intentFile)
         const nf = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
-        assert.deepEqual([nf.ok, nf.notFound], [false, true], '意圖已完成而記錄不在:無可重練者')
+        assert.deepEqual([nf.ok, nf.notFound], [false, true], '意圖已消化而記錄不在:無可重練者')
         await stores.cores.insertNew([{ id: 'k', concept: '甲', version: 1, noteCount: 1, file: mdFile }])
         const r = await regenCore(stores, '甲', { dirs, stamp: 'T9' })
         assert.deepEqual([r.ok, r.holdsResolved.length], [true, 3])
         assert.equal(JSON.parse(fs.readFileSync(intentFile, 'utf8')).cores.k.scope, 'concept')
+    })
+
+    it('regenCore:重練已完成而管線尚未消化者,重送同一指令(與預演)不動任何核心,回 alreadyDone 並寫明;消化之後才重練同名之另一個核心', async () => {
+        const dirs = { core: `${TMP}/regen-twice/core`, state: `${TMP}/regen-twice/state` }
+        const recOf = (id, version) => ({ id, concept: '風險', scope: 'concept', version, noteCount: 1, file: `${dirs.core}/${id}.md` })
+        for (const id of ['a', 'b']) writeMd(`${dirs.core}/${id}.md`, { title: id }, id)
+        const stores = { cores: memStore([recOf('a', 3), recOf('b', 2)]), notes: memStore([]), holds: memStore() }
+        await putHold(stores.holds, { object: 'core', oid: 'b', std: 'ES3', reason: 'r', next: 'n', owner: 'user' }, '2026-10-01T00:00:00+08:00')
+        const run = (o = {}) => regenCore(stores, '風險', { dirs, stamp: 'T1', ...o })
+        const first = await run()
+        assert.deepEqual([first.ok, first.alreadyDone, first.coreId, (await stores.cores.select()).map((c) => c.id)], [true, undefined, 'a', ['b']])
+        const intentFile = `${dirs.state}/extract-regen.json`
+        const was = fs.readFileSync(intentFile, 'utf8')
+        const messages = ['概念「風險」：該核心（a）已重練完成，待管線下一輪消化；要重練同名之另一個核心，於其後再執行']
+        const want = { ok: true, alreadyDone: true, notFound: false, coreId: 'a', concept: '風險', version: null, archived: [], holdsResolved: [], messages }
+        assert.deepEqual(await run(), want)
+        assert.deepEqual(await run({ dryRun: true }), { ...want, dryRun: true })
+        assert.deepEqual(await regenCore(stores, ' 風險 ', { dirs, stamp: 'T1' }), want, '概念名取意圖所載者,不取呼叫端之寫法')
+        assert.deepEqual([(await stores.cores.select()).map((c) => c.id), fs.existsSync(`${dirs.core}/b.md`), (await stores.holds.get('core:b:ES3')).status, fs.readFileSync(intentFile, 'utf8')], [['b'], true, 'open', was])
+        fs.rmSync(intentFile) // 管線已消化
+        const next = await run()
+        assert.deepEqual([next.ok, next.alreadyDone, next.coreId, next.holdsResolved, (await stores.cores.select()).length], [true, undefined, 'b', ['core:b:ES3'], 0])
     })
 
     it('regenCore:執行鎖釋放失敗 → messages 末項寫明、ok 與其餘欄位不變;本體拋錯者拋出新錯誤(附說明、cause 為原值)(EXT-42 之回報;釋放成功者回傳不變)', async () => {
@@ -180,7 +208,7 @@ describe('unit-extract-ops', function() {
         assert.equal((await notes.get('n1')).extractedAt, 'x', '不清 extractedAt(已用過與否以核心狀態之 consumed 為準)')
         assert.ok(!fs.existsSync(lockFile), '執行鎖已釋放')
         const nf = await regenCore(stores, '不存在的概念', { dirs })
-        assert.deepEqual([nf.ok, nf.notFound], [false, true])
+        assert.deepEqual([nf.ok, nf.notFound, nf.messages], [false, true, ['找不到概念「不存在的概念」的核心知識']])
     })
 
 })

@@ -166,7 +166,9 @@ async function seedRetracted(concept) {
     const file = stateFileOf(env, rec.id)
     const q2 = JSON.parse(textOf(file)).claims.find((c) => c.text === '主張 q2')
     assert.deepEqual([q2.status, q2.retractReason], ['retracted', '覆核無出處支持'], '前提:存量覆核撤回')
-    await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '相關之未結待判', next: 'n', owner: 'user' }, '2026-10-02T12:00:00+08:00')
+    // 受檢雜湊取存量覆核所記者:內容未變,與其後裁示所算者相同(缺雜湊者續作時不結案,EXT-43 ⑦)
+    const { hash } = await env.stores.checks.get(`claim:${rec.id}:${q2.id}`)
+    await putHold(env.stores.holds, { object: 'claim', oid: `${rec.id}:${q2.id}`, std: 'ES9', reason: '相關之未結待判', next: 'n', owner: 'user', ctx: { hash } }, '2026-10-02T12:00:00+08:00')
     const deps = { stores: env.stores, dirs: env.dirs, domain: env.domains.extract, clock: fixedClock('2026-10-03') }
     return { env, rec, q2, file, key: `claim:${rec.id}:${q2.id}`, deps, opt: { core: rec.id, ids: [q2.id], by: '王小明', ruling: '原文第二段即支持此主張' } }
 }
@@ -630,6 +632,12 @@ describe('unit-extract-failpaths', function() {
         assert.deepEqual([version, back.version, back.rev, back.claims.length], [2, 1, rev + 1, old.claims.length])
         assert.deepEqual(readState(env, id).claims, old.claims)
         assert.equal((await coreRec(env)).version, 1)
+        // derive:落盤前之衍生——依現行筆記重算證據等級,原地改寫並回傳同一物件
+        const bare = structuredClone(old)
+        for (const c of bare.claims) delete c.evidence
+        assert.equal(writer.derive(bare), bare)
+        assert.ok(old.claims[0].evidence)
+        assert.deepEqual(bare.claims, old.claims)
     })
 
     // ══════════════════════════ ⑦ 還原撤回之中斷 ══════════════════════════

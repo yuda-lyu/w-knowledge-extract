@@ -17,6 +17,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { cmp } from '../core/capturePackage.mjs'
+import { cmpTime } from '../core/readValues.mjs'
 import { EXTRACT_DEFAULT } from '../core/extractSettings.mjs'
 
 /**
@@ -82,7 +83,7 @@ export function selectNotes(candidates, opt = {}) {
             if (!by.has(y)) by.set(y, [])
             by.get(y).push(c)
         }
-        for (const arr of by.values()) arr.sort((a, b) => retried(a.note) - retried(b.note) || weight(b.note) - weight(a.note) || cmp(String(a.note.createdAt || ''), String(b.note.createdAt || '')) || cmp(String(a.note.id), String(b.note.id)))
+        for (const arr of by.values()) arr.sort((a, b) => retried(a.note) - retried(b.note) || weight(b.note) - weight(a.note) || cmpTime(a.note.createdAt, b.note.createdAt) || cmp(String(a.note.id), String(b.note.id)))
         return [...by.keys()].sort((a, b) => b - a).map((y) => by.get(y))
     }
 
@@ -129,7 +130,7 @@ export function selectNotes(candidates, opt = {}) {
     const secondary = candidates.filter((c) => c?.note?.id && !c.primary)
     // 最新保留:主標籤中最新建立、未曾重送者先取 ⌈limit×比例⌉ 篇(套同來源上限)
     const reserve = Math.min(limit, Math.ceil(limit * newestShare))
-    const newest = primary.filter((c) => !retried(c.note)).sort((a, b) => cmp(String(b.note.createdAt || ''), String(a.note.createdAt || '')) || cmp(String(a.note.id), String(b.note.id)))
+    const newest = primary.filter((c) => !retried(c.note)).sort((a, b) => cmpTime(b.note.createdAt, a.note.createdAt) || cmp(String(a.note.id), String(b.note.id)))
     for (const c of newest) {
         if (picked.length >= reserve) break
         take(c, true)

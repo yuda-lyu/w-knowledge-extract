@@ -2,23 +2,29 @@
 //
 // 【規則】①正本先寫、上一版後寫:正本寫不進者磁碟兩份皆不變,正本已寫而上一版寫不進者視為已提交;②標記只在已完成或確定沒有正本時刪除,落盤失敗者只撤本次所立;
 //   ③未完成之重練意圖先續作其所載之核心,管線不動該核心;④md 之路徑依記錄所載;⑤維運函數所需之待判於寫入前讀出,續作只結該次裁示時已在者;
-//   ⑥預演不改任何檔案。
+//   ⑥預演不改任何檔案;⑦不能作檔名之時戳、不帶時差之時鐘值於任何寫入前拋,意圖檔所載者改用新時戳續作;⑧標記讀不到不等於沒有:回退不續作、還原不結案、
+//   維護不續行、清掃不結案;⑨登錄時刻無法比較之待判維持未結並寫明;⑩重送同一指令只續作原對象,不動同名之另一個核心;⑪存量處置於任一次寫入前中斷,
+//   重跑後有效之帳列恰為實際落地者。
 
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { addNotes, draftAll, fixedClock, has, mkEnvIn, noAi, readState, recLog, runStage, scriptAi } from './tools/extractKit.mjs'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
+import { STOCK_LEDGER_FILE } from './tools/captureForTest.mjs'
 import { holdKey, oneline, putHold } from '../src/core/capturePackage.mjs'
 import { readMd, writeMd } from '../src/core/summarizePackage.mjs'
+import { regenTargetOf, rollbackTargetOf } from '../src/ops/opTarget.mjs'
 import { regenCore } from '../src/ops/regenCore.mjs'
 import { reviveClaims } from '../src/ops/reviveClaims.mjs'
 import { rollbackCore } from '../src/ops/rollbackCore.mjs'
 import { redoDirtyProjections } from '../src/stages/extractMaintain.mjs'
 import { sweepStaleHolds } from '../src/standards/holdSettle.mjs'
+import { applyCoreStockFix, edgeSeenSyncOf, readCoreStockLedger, rollbackCoreStockFix, verifyCoreStockChain } from '../src/standards/stockFix.mjs'
+import { coreForKey } from '../src/stores/conceptSelection.mjs'
 import { createContentCache } from '../src/stores/contentCache.mjs'
 import { newCoreIdOf, persistMechanical, renderOf, repairCore, settleTwins } from '../src/stores/coreProjection.mjs'
-import { clearDirty, dirtyFileOf, markDirty, regenHeldOf, twinsDueOf } from '../src/stores/coreResume.mjs'
+import { clearDirty, dirtyFileOf, hasDirty, hasMarker, markDirty, regenHeldOf, twinsDueOf } from '../src/stores/coreResume.mjs'
 import { coreAuxDirs, coreStoreOf } from '../src/stores/coreStore.mjs'
 import { emptyState } from '../src/stores/coreState.mjs'
 import { EXTRACT_LEDGER_SHAPES, readLedgerJson, REGEN_FILE } from '../src/stores/extractFiles.mjs'
@@ -441,6 +447,21 @@ describe('unit-extract-resume', function() {
         it('分身之記錄寫入失敗者:補做先併妥分身才清標記', twinCase(1))
         it('分身之記錄寫入失敗、而標記未載須併分身者(較舊之版本所立):同樣補完併到一半之分身', twinCase(0))
 
+        it('分身之 md 不在且沒有封存目錄者:照常併入,記錄之 archivedFile 為空字串', async () => {
+            const main = { id: 'm', concept: '甲', status: 'active', version: 2 }
+            const e = mkEnv([])
+            const twin = { id: 't', concept: '甲', status: 'active', version: 1, file: path.join(e.dirs.core, 't.md') }
+            for (const x of [main, twin]) await e.stores.cores.replace(x)
+            const aux = coreAuxDirs(e.dirs)
+            assert.equal(fs.existsSync(aux.archive), false)
+            const settle = () => settleTwins(main, { store: coreStoreOf(e.dirs), aux, cores: [main, twin], stamp: '20261005', at: AT, stores: e.stores, log: recLog() }, e.domains.extract)
+            await assert.rejects(withFault('lstatSync', (f) => same(f, aux.archive), settle), /^Error: 封存目錄讀不到（.*EIO/)
+            assert.equal((await e.stores.cores.get('t')).status, 'active')
+            await settle()
+            const got = await e.stores.cores.get('t')
+            assert.deepEqual([got.status, got.mergedInto, got.archivedFile], ['merged', 'm', ''])
+        })
+
         it('機械維護所立之標記:分身原封未動者,補做不併分身', async () => {
             const e = mkEnv([])
             const recs = [{ id: 'm', concept: '甲', status: 'active', version: 2 }, { id: 't', concept: '甲', status: 'active', version: 1, file: path.join(e.dirs.core, 't.md') }]
@@ -512,6 +533,26 @@ describe('unit-extract-resume', function() {
             assert.ok(has(log, /重練/), '管線略過該核心須告警')
             await regenCore(e.stores, '甲', opOf(e))
             assert.deepEqual([readRegenIntents(e.dirs).cores.k.done, fs.existsSync(store.prevOf('k')), (await e.stores.cores.select()).length], [true, false, 0])
+        })
+
+        it('md 之有無讀不到:拋而不當成沒有(預演同)——記意圖之前者什麼都沒改;其後者意圖未完成,可讀後重跑即封存 md 並完成', async () => {
+            const { e, store } = await twoVersions()
+            const md = `${e.dirs.core}/k.md`
+            const was = listingOf(path.dirname(e.dirs.state))
+            /** 令 md 之有無自第 n 次判定起讀不到 */
+            const unsureFrom = (n, o = {}) => {
+                let seen = 0
+                return withFault('lstatSync', (f) => same(f, md) && ++seen >= n, () => regenCore(e.stores, '甲', opOf(e, o)))
+            }
+            for (const o of [{ dryRun: true }, {}]) await assert.rejects(unsureFrom(1, o), /^Error: 核心 md讀不到（.*EIO/)
+            for (const [file, what] of [[store.fileOf('k'), /^Error: 狀態檔讀不到（.*EIO/], [store.prevOf('k'), /^Error: 狀態檔之上一版讀不到（.*EIO/]]) {
+                await assert.rejects(withFault('lstatSync', (f) => same(f, file), () => regenCore(e.stores, '甲', opOf(e))), what)
+            }
+            assert.deepEqual([listingOf(path.dirname(e.dirs.state)), (await e.stores.cores.select()).length], [was, 1])
+            await assert.rejects(unsureFrom(2), /^Error: 核心 md讀不到（.*EIO/)
+            assert.deepEqual([readRegenIntents(e.dirs).cores.k.done, fs.existsSync(md), (await e.stores.cores.select()).length], [false, true, 1], '意圖未完成:不說成已封存、不刪記錄')
+            const r = await regenCore(e.stores, '甲', opOf(e))
+            assert.deepEqual([r.ok, r.archived.length, fs.existsSync(md), fs.existsSync(store.fileOf('k')), (await e.stores.cores.select()).length], [true, 1, false, false, 0])
         })
 
         const intend = (e, id, concept, done = false) => writeRegenIntents(e.dirs, { cores: { [id]: { key: concept, scope: 'concept', concept, done } } })
@@ -703,25 +744,45 @@ describe('unit-extract-resume', function() {
             assert.deepEqual([cache.keyOf(note), cache.bodyOf(note)], [now.keyOf(note), now.bodyOf(note)])
         })
 
-        it('還原之續作:只結該次裁示時已在之待判;其後才登錄、或受檢雜湊不同者維持未結並回報件數', async () => {
+        it('還原之續作:只結該次裁示時已在之待判;其後才登錄、受檢雜湊不同、或登錄與裁示任一方缺雜湊(ES9)者維持未結並回報件數', async () => {
             const later = '2026-10-06T00:00:00+08:00'
-            for (const [std, at, hash, closed] of [
-                ['ES9', AT, 'old', true],
-                ['ES9', AT, undefined, true],
-                ['ES9', AT, 'new', false],
-                ['ES9', later, 'old', false],
-                ['ES8', AT, 'new', true],
-                ['ES8', later, 'old', false],
+            const soon = AT.replace('+08:00', '.001+08:00')
+            const LATER = /^該次還原之後另有 1 則待判登錄，非該次裁示所及，維持未結/
+            const UNREAD = /^另有 1 則待判之登錄時刻或受檢雜湊無法與該次裁示比較，維持未結/
+            for (const [std, at, hash, ruled, why] of [
+                ['ES9', AT, 'old', 'old', null],
+                ['ES9', AT, undefined, 'old', UNREAD], // 分不出是否為同一內容
+                ['ES9', AT, 'old', undefined, UNREAD],
+                ['ES9', AT, undefined, undefined, UNREAD],
+                ['ES9', AT, 'new', 'old', LATER],
+                ['ES9', later, 'old', 'old', LATER],
+                ['ES9', later, undefined, 'old', LATER], // 其後才登錄者不必看雜湊
+                ['ES8', AT, 'new', 'old', null],
+                ['ES8', AT, undefined, undefined, null], // 失撐與內容無關:不比雜湊
+                ['ES8', later, 'old', 'old', LATER],
+                ['ES9', soon, 'old', 'old', LATER],
+                ['ES8', soon, 'old', 'old', LATER],
             ]) {
+                const closed = why === null
                 const e = mkEnv([], { cores: [{ id: 'k', concept: '甲', version: 2 }] })
                 coreStoreOf(e.dirs).save('k', stateWith('k', { version: 2, claims: [{ id: 'C1', status: 'active', history: [{ op: 'revive', at: AT, version: 2 }] }], changelog: [{ mode: 'revive', at: AT, version: 2 }] }))
-                await e.stores.checks.replace({ id: 'claim:k:C1', hash: 'old', results: { ES9: { seats: 'user', at: AT, reason: '（撤回理由 覆核無出處支持）' } } })
+                await e.stores.checks.replace({ id: 'claim:k:C1', ...(ruled ? { hash: ruled } : {}), results: { ES9: { seats: 'user', at: AT, reason: '（撤回理由 覆核無出處支持）' } } })
                 const h = await putHold(e.stores.holds, { object: 'claim', oid: 'k:C1', std, reason: '待查', next: '覆核', owner: 'user', ctx: hash ? { hash } : {} }, at)
                 const r = await reviveClaims({ stores: e.stores, dirs: e.dirs, domain: e.domains.extract, clock: fixedClock('2026-10-07') }, { core: 'k', ids: ['C1'], by: '甲', ruling: '原出處支持' })
-                const label = `${std} ${at} ${hash}`
+                const label = `${std} ${at} ${hash} ${ruled}`
                 assert.deepEqual([r.resumed, (await e.stores.holds.get(h.id)).status, r.holdsResolved], [['C1'], closed ? 'resolved' : 'open', closed ? [h.id] : []], label)
                 assert.deepEqual(r.errors.map((x) => x.id), closed ? [] : ['C1'], label)
-                if (!closed) assert.match(r.errors[0].why, /另有 1 則待判登錄/)
+                if (!closed) assert.match(r.errors[0].why, why, label)
+            }
+        })
+
+        it('續作時登錄時刻無法比較之待判維持未結並寫明(還原):登錄或裁示紀錄之時刻不帶時差者皆是,不說成其後之登錄', async () => {
+            for (const [heldAt, ruledAt] of [['2026-10-01', AT], ['abc', AT], [AT, '2026-10-09'], ['2026-10-01T00:00:00', '2026-10-09T00:00:00']]) {
+                const { e, h } = await revived({ ruledAt })
+                await e.stores.holds.replace({ ...await e.stores.holds.get(h.id), at: heldAt })
+                const r = await revive(e)
+                assert.deepEqual([(await e.stores.holds.get(h.id)).status, r.holdsResolved, r.errors.length], ['open', [], 1], `${heldAt} ${ruledAt}`)
+                assert.match(r.errors[0].why, /^另有 1 則待判之登錄時刻或受檢雜湊無法與該次裁示比較，維持未結/)
             }
         })
 
@@ -746,6 +807,430 @@ describe('unit-extract-resume', function() {
             const once = textOf()
             await maintain(e, '2026-10-07')
             assert.equal(textOf(), once)
+        })
+    })
+
+    /** 主張 C1 已還原而尚未結案待判(前次中斷於狀態寫入之後):狀態 v2、裁示紀錄、一則 ES9 待判 h */
+    async function revived({ ruledAt = AT } = {}) {
+        const e = mkEnv([], { cores: [{ id: 'k', concept: '甲', version: 2 }] })
+        coreStoreOf(e.dirs).save('k', stateWith('k', { version: 2, claims: [{ id: 'C1', status: 'active', history: [{ op: 'revive', at: AT, version: 2 }] }], changelog: [{ mode: 'revive', at: AT, version: 2 }] }))
+        await e.stores.checks.replace({ id: 'claim:k:C1', hash: 'h', results: { ES9: { seats: 'user', at: ruledAt, reason: '（撤回理由 覆核無出處支持）' } } })
+        const h = await putHold(e.stores.holds, { object: 'claim', oid: 'k:C1', std: 'ES9', reason: '待查', next: '覆核', owner: 'user', ctx: { hash: 'h' } }, AT)
+        return { e, h }
+    }
+    const revive = (e, ck = fixedClock('2026-10-07')) => reviveClaims({ stores: e.stores, dirs: e.dirs, domain: e.domains.extract, clock: ck }, { core: 'k', ids: ['C1'], by: '甲', ruling: '原出處支持' })
+    const rootOf = (e) => path.dirname(e.dirs.state)
+
+    describe('⑩同名之兩個核心:重送同一回退指令', () => {
+        /** 概念甲之兩個核心:a(v3,上一版 v1;主核心)、b(v2,上一版 v1);a 有一則未結待判 h */
+        async function pairOf() {
+            const e = mkEnv([])
+            const store = coreStoreOf(e.dirs)
+            for (const [id, version] of [['a', 3], ['b', 2]]) {
+                const v1 = store.save(id, stateWith(id, { version: 1 }))
+                const { rev } = store.save(id, { ...v1, version }, { expectRev: v1.rev })
+                await e.stores.cores.replace({ id, concept: '甲', scope: 'concept', status: 'active', version, rev, noteCount: 0, file: `${e.dirs.core}/${id}.md` })
+                writeMd(`${e.dirs.core}/${id}.md`, { title: id, version }, id)
+            }
+            const h = await putHold(e.stores.holds, { object: 'core', oid: 'a', std: 'ES3', reason: '待查', next: '覆核', owner: 'user' }, AT)
+            const versions = () => ['a', 'b'].map((id) => store.load(id).state.version)
+            const mainOf = async () => coreForKey(await e.stores.cores.select(), 'concept', '甲').id
+            return { e, h, store, versions, mainOf, run: (o = {}) => rollbackCore(e.stores, '甲', opOf(e, o)) }
+        }
+        const statusOf = async (e, h) => (await e.stores.holds.get(h.id)).status
+
+        it('前次中斷於結案待判之前、或標記未撤:主核心已換成另一個者仍續作原核心,另一個不動', async () => {
+            for (const left of ['待判', '標記']) {
+                const { e, h, versions, mainOf, run } = await pairOf()
+                const { holds } = e.stores
+                const broken = { ...e.stores, holds: { ...holds, replace: () => Promise.reject(new Error('待判寫不進')) } }
+                if (left === '待判') await assert.rejects(rollbackCore(broken, '甲', opOf(e)), /待判寫不進/)
+                else {
+                    assert.equal((await run()).coreId, 'a')
+                    markDirty(coreAuxDirs(e.dirs), 'a', AT)
+                }
+                assert.deepEqual([versions(), await mainOf()], [[1, 2], 'b'], `前提：${left}`)
+                const plan = await run({ dryRun: true })
+                assert.deepEqual([plan.plan.coreId, plan.plan.archive, plan.plan.holds], ['a', false, left === '待判' ? [h.id] : []], left)
+                const r = await run()
+                assert.deepEqual([r.ok, r.coreId, r.fromVersion, r.toVersion, versions(), await statusOf(e, h)], [true, 'a', 3, 1, [1, 2], 'resolved'], left)
+                assert.match((await holds.get(h.id)).how, /核心已自 v3 回退至 v1，/, left)
+                assert.equal(hasDirty(coreAuxDirs(e.dirs), 'a'), false)
+            }
+        })
+
+        it('有未完成之回退而指定其他版本者拒絕(rollback-unfinished)並寫明,什麼都不改;指定其所退回之版本者即續作', async () => {
+            const { e, run } = await pairOf()
+            await run()
+            markDirty(coreAuxDirs(e.dirs), 'a', AT)
+            const was = listingOf(rootOf(e))
+            for (const o of [{ toVersion: 0 }, { toVersion: 2, dryRun: true }]) {
+                const r = await run(o)
+                assert.deepEqual([r.ok, r.refused, r.notFound, r.coreId, r.fromVersion, r.toVersion, r.archived, r.holdsResolved], [false, 'rollback-unfinished', false, 'a', 1, o.toVersion, [], []])
+                assert.equal(r.messages.at(-1), `前次回退「甲」v3 → v1（核心 a）尚未完成，toVersion ${o.toVersion} 不是其所退回之版本，不回退（未改任何東西；先不給 toVersion 重跑以完成前次之回退，再執行本次）`)
+            }
+            assert.equal((await run({ toVersion: 'x' })).refused, 'to-version-invalid')
+            assert.deepEqual(listingOf(rootOf(e)), was)
+            assert.deepEqual([(await run({ toVersion: 1 })).coreId, hasDirty(coreAuxDirs(e.dirs), 'a')], ['a', false])
+        })
+
+        it('兩個核心皆未完成:先續作回退時刻較新者(以時刻比,不比字面),同時刻依 id', async () => {
+            for (const [atA, atB, first] of [['2026-10-05T09:00:00+08:00', '2026-10-05T02:00:00+00:00', 'b'], ['2026-10-05T10:00:00+08:00', '2026-10-05T01:00:00+00:00', 'a'], [AT, AT, 'a']]) {
+                const { e, store, run } = await pairOf()
+                for (const [id, at] of [['a', atA], ['b', atB]]) {
+                    const { state } = store.load(id)
+                    store.save(id, { ...state, version: 1, changelog: [{ version: 1, mode: 'rollback', from: state.version, at, batch: [] }] }, { expectRev: state.rev })
+                    markDirty(coreAuxDirs(e.dirs), id, at)
+                }
+                const cores = await e.stores.cores.select()
+                for (const list of [cores, [...cores].reverse()]) {
+                    assert.equal((await rollbackTargetOf(list, '甲', { store, aux: coreAuxDirs(e.dirs), holds: e.stores.holds })).rec.id, first, '與記錄之讀出次序無關')
+                }
+                const other = first === 'a' ? 'b' : 'a'
+                assert.deepEqual([(await run()).coreId, (await run()).coreId], [first, other], `${atA} ${atB}`)
+            }
+        })
+
+        it('續作之投影寫不進:拋出,待判不結案、標記仍在;可寫後重跑即完成', async () => {
+            const { e, h, run } = await pairOf()
+            const { cores, holds } = e.stores
+            const broken = { ...e.stores, holds: { ...holds, replace: () => Promise.reject(new Error('待判寫不進')) } }
+            await assert.rejects(rollbackCore(broken, '甲', opOf(e)), /待判寫不進/)
+            const aux = coreAuxDirs(e.dirs)
+            markDirty(aux, 'a', AT)
+            await assert.rejects(rollbackCore({ ...e.stores, cores: { ...cores, replace: () => Promise.reject(new Error('記錄寫不進')) } }, '甲', opOf(e)), /記錄寫不進/)
+            assert.deepEqual([await statusOf(e, h), hasDirty(aux, 'a')], ['open', true])
+            const r = await run()
+            assert.deepEqual([r.ok, r.coreId, r.holdsResolved, hasDirty(aux, 'a')], [true, 'a', [h.id], false])
+        })
+
+        it('重練與回退之對象:沒有同名核心亦沒有同鍵之意圖者,兩者皆為 null', async () => {
+            assert.deepEqual([regenTargetOf([], '甲', {}), await rollbackTargetOf([], '甲', {})], [null, null])
+        })
+
+        it('回退之續作所及之待判:登錄時刻不晚於該次回退者;晚 1 毫秒者即為其後所登錄', async () => {
+            const { e, h, store } = await pairOf()
+            const { state } = store.load('a')
+            store.save('a', { ...state, version: 1, changelog: [{ version: 1, mode: 'draft', at: '2026-10-01T00:00:00+08:00', batch: [] }, { version: 1, mode: 'rollback', from: 3, at: AT, batch: [] }] }, { expectRev: state.rev })
+            const later = await putHold(e.stores.holds, { object: 'core', oid: 'a', std: 'ES5', reason: '其後', next: '覆核', owner: 'user' }, AT.replace('+08:00', '.001+08:00'))
+            const t = await rollbackTargetOf(await e.stores.cores.select(), '甲', { store, aux: coreAuxDirs(e.dirs), holds: e.stores.holds })
+            assert.deepEqual([t.mode, t.rec.id, t.undone, t.left.map((x) => x.id), t.unread, later.id !== h.id], ['resume', 'a', false, [h.id], [], true])
+        })
+
+        it('重練之對象:未完成之意圖先於已完成者,皆無才選主核心;主核心概念層先於類別層,只有類別層者取之', () => {
+            const a = { id: 'a', concept: '甲', scope: 'concept', status: 'active', version: 1 }
+            const b = { id: 'b', concept: '甲', scope: 'category', status: 'active', version: 9 }
+            const x = { key: '甲', done: true }
+            assert.deepEqual(regenTargetOf([b], '甲', {}), { mode: 'fresh', id: 'b', rec: b })
+            assert.deepEqual(regenTargetOf([b, a], '甲', { x: { ...x, key: '乙' } }), { mode: 'fresh', id: 'a', rec: a })
+            assert.deepEqual(regenTargetOf([b, a], '甲', { x }), { mode: 'done', id: 'x', rec: null })
+            assert.deepEqual(regenTargetOf([b, a], '甲', { x, b: { ...x, done: false } }), { mode: 'resume', id: 'b', rec: b })
+        })
+
+        it('同名之另一個核心可能是未完成之回退而讀不到(標記、待判、狀態檔):拒絕而不改做主核心;確定沒有者照常', async () => {
+            const { e, h, store, versions, run } = await pairOf()
+            await run()
+            assert.equal(await statusOf(e, h), 'resolved')
+            const { holds } = e.stores
+            const was = listingOf(rootOf(e))
+            const refusedWith = async (p, why) => {
+                const r = await p
+                assert.deepEqual([r.ok, r.refused, r.coreId], [false, 'state-unreadable', 'a'])
+                assert.match(r.messages.at(-1), why)
+                assert.deepEqual([listingOf(rootOf(e)), versions()], [was, [1, 2]])
+            }
+            await refusedWith(withFault('lstatSync', (f) => same(f, dirtyFileOf(coreAuxDirs(e.dirs), 'a')), run), /^概念「甲」：投影未完成之標記讀不到（.*EIO.*），無從判定前次回退是否完成，不續作/)
+            let n = 0
+            const flaky = { ...e.stores, holds: { ...holds, select: async (...a) => (n++ ? holds.select(...a) : Promise.reject(new Error('待判集合讀不到'))) } }
+            await refusedWith(rollbackCore(flaky, '甲', opOf(e)), /^概念「甲」：待判讀不到（待判集合讀不到），無從判定/)
+            n = 0
+            const long = { ...e.stores, holds: { ...holds, select: async (...a) => (n++ ? holds.select(...a) : Promise.reject(new Error('長'.repeat(500)))) } }
+            await refusedWith(rollbackCore(long, '甲', opOf(e)), /：待判讀不到（長{160}\.{3}），無從判定/)
+            // 狀態檔壞而尚有標記:可能是未完成者;沒有標記亦沒有待判者不擋主核心
+            const file = store.fileOf('a')
+            const text = fs.readFileSync(file, 'utf8')
+            fs.writeFileSync(file, '{壞')
+            const mark = markDirty(coreAuxDirs(e.dirs), 'a', AT)
+            const was2 = listingOf(rootOf(e))
+            const r = await run()
+            assert.deepEqual([r.refused, r.coreId, r.fromVersion, listingOf(rootOf(e))], ['state-unreadable', 'a', undefined, was2])
+            assert.match(r.messages.at(-1), /同名之核心 a 之狀態檔不是可寫之正常狀態（[a-z]+：JSON 解析失敗/)
+            mark()
+            assert.deepEqual([(await run()).coreId, versions()[1]], ['b', 1])
+            fs.writeFileSync(file, text)
+        })
+
+        it('續作所需之材料(標記之內容、筆記、渲染所讀者、磁碟之 md、待併分身之 md)讀不到:拒絕(state-unreadable)而不拋,什麼都不改;可讀後重跑即續作', async () => {
+            const { e, run } = await pairOf()
+            await run()
+            const aux = coreAuxDirs(e.dirs)
+            markDirty(aux, 'a', AT)
+            const { notes } = e.stores
+            const was = listingOf(rootOf(e))
+            const busy = (file) => withFault('readFileSync', (f) => same(f, file), run)
+            for (const p of [
+                () => busy(dirtyFileOf(aux, 'a')),
+                () => busy(`${e.dirs.core}/a.md`),
+                () => busy(`${e.dirs.core}/b.md`),
+                () => rollbackCore({ ...e.stores, notes: { ...notes, select: () => Promise.reject(new Error('EIO 筆記讀不到')) } }, '甲', opOf(e)),
+                () => rollbackCore(e.stores, '甲', opOf(e, { domain: { ...e.domains.extract, renderState: () => assert.fail('EIO 渲染時讀不到') } })),
+            ]) {
+                const r = await p()
+                assert.deepEqual([r.ok, r.refused, r.archived, r.holdsResolved], [false, 'state-unreadable', [], []])
+                assert.match(r.messages.at(-1), /^前次回退「甲」v3 → v1：續作所需之材料未能讀畢（.*EIO.*），不續作（未改任何東西；排除後重跑）$/)
+                assert.deepEqual(listingOf(rootOf(e)), was)
+            }
+            const cut = await rollbackCore({ ...e.stores, notes: { ...notes, select: () => Promise.reject(new Error('長'.repeat(500))) } }, '甲', opOf(e))
+            assert.match(cut.messages.at(-1), /未能讀畢（長{160}\.{3}），不續作/)
+            assert.deepEqual([(await run()).coreId, hasDirty(aux, 'a')], ['a', false])
+        })
+    })
+
+    describe('⑪存量處置:任一次寫入前中斷,重跑後之有效帳列即實際落地者', () => {
+        const BAD = '软件开发'
+        const PLAN = { items: [{ object: 'core', id: 'k', stds: ['ES3'] }] }
+        const stockFileOf = (e) => path.join(e.dirs.state, STOCK_LEDGER_FILE)
+        const depsOf = (e, day) => ({ stores: e.stores, dirs: e.dirs, domain: e.domains.extract, relateDomain: e.domains.relate, clock: fixedClock(day) })
+        const apply = (e, day) => applyCoreStockFix(depsOf(e, day), PLAN)
+        const undo = (e, day) => rollbackCoreStockFix(depsOf(e, day), readCoreStockLedger(stockFileOf(e)))
+
+        /** 核心 k(v1,本質為簡體);md 與記錄已投影 */
+        async function stockEnv() {
+            const e = mkEnv([], { cores: [{ id: 'k', concept: '甲', scope: 'concept', status: 'active', version: 1, rev: 0 }] })
+            const s = stateWith('k', { version: 1, lineage: { at: AT } })
+            s.essence.text = BAD
+            coreStoreOf(e.dirs).save('k', s)
+            await e.stores.cores.replace({ id: 'k', concept: '甲', scope: 'concept', status: 'active', version: 1, rev: 1, file: `${e.dirs.core}/k.md` })
+            await maintain(e, '2026-10-01')
+            return e
+        }
+
+        /** 於第 n 次寫入(自 0 起)之前中斷行程:其後一切寫入皆不發生(捕捉錯誤後之補救亦然);回傳已完成之寫入名 */
+        async function killedAt(e, n, fn) {
+            const store = coreStoreOf(e.dirs)
+            const names = [[store.fileOf('k'), '狀態'], [store.prevOf('k'), '上一版'], [`${e.dirs.core}/k.md`, 'md'], [stockFileOf(e), '帳'], [dirtyFileOf(coreAuxDirs(e.dirs), 'k'), '標記']]
+            const nameOf = (f) => names.find(([x]) => same(x, f))?.[1] ?? ''
+            const did = []
+            let dead = false
+            const step = (name, run) => {
+                dead = dead || (!!name && did.length >= n)
+                if (dead) throw Object.assign(new Error('行程已中斷'), { code: 'EKILLED' })
+                const r = run()
+                if (name) did.push(name)
+                return r
+            }
+            const real = {}
+            const wrap = (key, nameBy) => {
+                real[key] = fs[key]
+                fs[key] = (...args) => step(nameBy(...args), () => real[key].apply(fs, args))
+            }
+            wrap('renameSync', (from, to) => nameOf(to))
+            wrap('writeFileSync', nameOf)
+            wrap('rmSync', (f) => (nameOf(f) ? `撤${nameOf(f)}` : ''))
+            for (const key of ['copyFileSync', 'unlinkSync', 'mkdirSync']) wrap(key, () => '')
+            real.openSync = fs.openSync
+            fs.openSync = (f, flags, ...a) => (/[aw+]/.test(String(flags)) ? step(nameOf(f), () => real.openSync.call(fs, f, flags, ...a)) : real.openSync.call(fs, f, flags, ...a))
+            const { cores } = e.stores
+            const { replace } = cores
+            cores.replace = async (r) => step('記錄', () => replace(r))
+            try {
+                await fn().catch(() => {})
+            }
+            finally {
+                Object.assign(fs, real)
+                cores.replace = replace
+            }
+            return { did, dead }
+        }
+
+        const lookAt = async (e) => {
+            const { state } = coreStoreOf(e.dirs).load('k')
+            const versions = [readMd(`${e.dirs.core}/k.md`).front.version, (await e.stores.cores.get('k')).version]
+            return { fixed: state.essence.text !== BAD, rows: readCoreStockLedger(stockFileOf(e)).length, synced: versions.every((v) => v === state.version), marked: hasDirty(coreAuxDirs(e.dirs), 'k') }
+        }
+        const voidedOf = (e) => fs.readFileSync(stockFileOf(e), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.voided).map((r) => r.voided)
+
+        // 各中斷點(已完成之寫入)× 三種重跑之應然:作廢之列數(0 或 1)、重跑後標記是否仍在(投影留給提煉段之維護)
+        const APPLY = ['帳', '標記', '狀態', '上一版', 'md', '記錄', '撤標記']
+        const UNDO = ['標記', '狀態', '上一版', 'md', '記錄', '撤標記', '帳']
+        const voidedAt = (op, did) => (op === '套用' ? did.includes('帳') && !did.includes('狀態') : did.includes('狀態') && !did.includes('帳'))
+        const heldAt = (did) => did.includes('標記') && !did.includes('撤標記')
+
+        it('套用與回退之每一次寫入之前中斷 × 重跑套用、重跑回退、先跑提煉段之維護再套用:有效列恰一筆即狀態為處置後,零筆即為處置前;投影同版或留有標記', async () => {
+            const table = []
+            for (const [op, steps] of [['套用', APPLY], ['回退', UNDO]]) {
+                for (let n = 0; n <= steps.length; n++) {
+                    for (const again of ['套用', '回退', '維護後套用']) {
+                        const e = await stockEnv()
+                        if (op === '回退') assert.equal((await apply(e, '2026-10-02')).applied.length, 1)
+                        const { did, dead } = await killedAt(e, n, () => (op === '套用' ? apply(e, '2026-10-05') : undo(e, '2026-10-05')))
+                        const label = `${op}中斷於第 ${n} 次寫入前（已完成：${did.join('、') || '無'}）× ${again}`
+                        assert.deepEqual([did, dead], [steps.slice(0, n), n < steps.length], label)
+                        if (again === '維護後套用') await maintain(e, '2026-10-06')
+                        const r = again === '回退' ? await undo(e, '2026-10-07') : await apply(e, '2026-10-07')
+                        assert.deepEqual([r.errors, r.conflicts ?? []], [[], []], label)
+                        const got = await lookAt(e)
+                        // 處置後之狀態已在(套用已寫、回退未寫)而重跑套用者:現值已不須處置,投影留給維護
+                        const kept = again === '套用' && heldAt(did) && did.includes('狀態') === (op === '套用')
+                        assert.deepEqual([got.fixed, got.rows, got.marked], [again !== '回退', again === '回退' ? 0 : 1, kept], label)
+                        assert.ok(got.synced || got.marked, `${label}：投影與狀態不一致而無標記`)
+                        assert.deepEqual(fs.existsSync(stockFileOf(e)) ? voidedOf(e) : [], again !== '回退' && voidedAt(op, did) ? ['interrupted'] : [], label)
+                        // 其後之維護補完投影,不改變處置之結果;連鎖斷言無問題
+                        await maintain(e, '2026-10-08')
+                        assert.deepEqual(await lookAt(e), { ...got, synced: true, marked: false }, label)
+                        const v = await verifyCoreStockChain(depsOf(e, '2026-10-08'), readCoreStockLedger(stockFileOf(e)))
+                        assert.deepEqual([v.checked, v.problems], [got.rows, []], label)
+                        table.push(label)
+                    }
+                }
+            }
+            assert.equal(table.length, 48)
+        })
+
+        it('回退之續作:標記已不在而 md 或記錄仍為處置後者亦先補投影;補不成者列入 errors 而不附回退列,排除後重跑即完成', async () => {
+            const e = await stockEnv()
+            await apply(e, '2026-10-02')
+            await killedAt(e, 3, () => undo(e, '2026-10-05'))
+            fs.rmSync(dirtyFileOf(coreAuxDirs(e.dirs), 'k'))
+            assert.deepEqual(await lookAt(e), { fixed: false, rows: 1, synced: false, marked: false }, '前提')
+            const md = `${e.dirs.core}/k.md`
+            const first = await withFault('renameSync', (from, to) => same(to, md), () => undo(e, '2026-10-06'))
+            assert.deepEqual([first.restored, first.errors.length, (await lookAt(e)).rows], [0, 1, 1])
+            const second = await undo(e, '2026-10-07')
+            assert.deepEqual([second.restored, second.errors, await lookAt(e)], [1, [], { fixed: false, rows: 0, synced: true, marked: false }])
+        })
+    })
+
+    describe('⑫邊庫快照之換值紀錄:跨提煉段之輪次', () => {
+        it('關聯之處置中止於兩輪提煉之間:提煉段重建快照時保留換過之值之紀錄,重跑關聯之處置仍回同一組 seen,回退照樣換回並移除紀錄', async () => {
+            const edge = { id: 'e1', from: 'a', to: 'b', type: '衝突或反例', reason: '后来不同', createdAt: AT, updatedAt: AT }
+            const after = { ...edge, reason: '後來不同' }
+            const e = mkEnv([], { extract: { recheck: { relationImpact: true, perRun: 0 } }, relations: [edge] })
+            const seen = () => JSON.parse(fs.readFileSync(`${e.dirs.state}/extract-edges-seen.json`, 'utf8'))
+            await maintain(e, '2026-10-05')
+            const x = edgeSeenSyncOf(e.dirs).onEdgeFixed(edge, after)
+            assert.deepEqual([typeof x?.seen?.to, seen().swaps], ['string', { e1: x.seen }], '前提:本模組換過')
+            await e.stores.relations.replace(after)
+            await maintain(e, '2026-10-06')
+            assert.deepEqual([seen().at.slice(0, 10), seen().edges.e1, seen().swaps], ['2026-10-06', x.seen.to, { e1: x.seen }], '快照已重建而紀錄仍在')
+            const sync = edgeSeenSyncOf(e.dirs)
+            assert.deepEqual(sync.onEdgeFixed(edge, after), x)
+            sync.onEdgeRolledBack({ id: 'e1', ...x })
+            assert.deepEqual([seen().edges.e1, seen().swaps], [x.seen.from, undefined])
+        })
+    })
+
+    describe('④不能作檔名之時戳、不帶時差之時鐘值、讀不到之標記', () => {
+        it('標記之有無:檔與夾皆算有,不存在為沒有;讀不到即拋,訊息為單行並含錯誤代號,帶 cause', async () => {
+            const dir = `${TMP}/marker`
+            const file = `${dir}/k`
+            assert.deepEqual([hasMarker(dir), hasMarker(file)], [false, false])
+            fs.mkdirSync(dir, { recursive: true })
+            fs.writeFileSync(file, '')
+            assert.deepEqual([hasMarker(dir), hasMarker(file), hasDirty({ dirty: dir }, 'k'), hasDirty({ dirty: dir }, 'x')], [true, true, true, false])
+            await withFault('lstatSync', (f) => same(f, file), async () => {
+                assert.throws(() => hasMarker(file), (e) => /^投影未完成之標記讀不到（.*EIO.*）$/.test(e.message) && e.cause instanceof Error)
+                assert.throws(() => hasDirty({ dirty: dir }, 'k'), /^Error: 投影未完成之標記讀不到（.*EIO.*）$/)
+                assert.equal(hasDirty({ dirty: dir }, 'x'), false, '他檔不受影響')
+            })
+        })
+
+        it('給了不合之時戳或時鐘值:寫意圖與狀態之前即拋,整個資料夾不變;合格者照常', async () => {
+            const { e } = await twoVersions()
+            const was = listingOf(rootOf(e))
+            for (const stamp of ['10:30', '../x', '2026/12/28', 'x'.repeat(65)]) {
+                for (const run of [(o) => regenCore(e.stores, '甲', opOf(e, o)), (o) => rollbackCore(e.stores, '甲', opOf(e, { toVersion: 1, ...o }))]) {
+                    await assert.rejects(run({ stamp }), /^Error: invalid opt\.stamp: must be /, stamp)
+                    await assert.rejects(run({ clock: { ...CLOCK, stamp8: () => stamp } }), /^Error: invalid opt\.clock\.stamp8\(\): must be /, stamp)
+                }
+            }
+            // 自行給了可用之時戳者,時鐘之時戳照驗(投影與隔離用之);預演不取
+            for (const o of [{ stamp: 'T1' }, {}]) await assert.rejects(rollbackCore(e.stores, '甲', opOf(e, { toVersion: 1, clock: { ...CLOCK, stamp8: () => '../x' }, ...o })), /^Error: invalid opt\.clock\.stamp8\(\): must be /)
+            assert.equal((await rollbackCore(e.stores, '甲', opOf(e, { dryRun: true, clock: { ...CLOCK, stamp8: () => '../x' } }))).ok, true)
+            const { e: e2 } = await revived()
+            const was2 = listingOf(rootOf(e2))
+            for (const iso of ['2026-10-05T00:00:00', '2026-10-05', 'abc', '', undefined, null, 5]) {
+                const ck = { ...CLOCK, iso8: () => iso }
+                await assert.rejects(regenCore(e.stores, '甲', opOf(e, { clock: ck })), /^Error: invalid opt\.clock\.iso8\(\): must be a time string with timezone/, String(iso))
+                await assert.rejects(revive(e2, ck), /^Error: invalid deps\.clock\.iso8\(\): must be a time string with timezone/, String(iso))
+            }
+            assert.equal((await regenCore(e.stores, '甲', opOf(e, { dryRun: true, clock: { ...CLOCK, iso8: () => undefined } }))).ok, true, '預演不取時刻')
+            assert.deepEqual([listingOf(rootOf(e)), listingOf(rootOf(e2))], [was, was2])
+            assert.equal(readRegenIntents(e.dirs).cores.k, undefined)
+            const r = await regenCore(e.stores, '甲', opOf(e, { clock: { ...CLOCK, iso8: () => '2026-10-05T00:00:00.500Z', stamp8: () => 'T1' } }))
+            assert.deepEqual([r.ok, readRegenIntents(e.dirs).cores.k.at, readRegenIntents(e.dirs).cores.k.stamp], [true, '2026-10-05T00:00:00.500Z', 'T1'])
+        })
+
+        it('意圖檔所載時戳不能作檔名者(舊版收下而卡在封存):改用新時戳續作並寫明,發起時刻照舊;完成後同概念照常提煉', async () => {
+            for (const stamp of ['10:30', '../x', 'x'.repeat(65)]) {
+                const { e, store } = await twoVersions()
+                writeRegenIntents(e.dirs, { cores: { k: { key: '甲', scope: 'concept', concept: '甲', file: `${e.dirs.core}/k.md`, stamp, by: 'api', at: '2026-10-02T00:00:00+08:00', done: false } } })
+                const note = (r, to) => r.messages.filter((m) => m === `前次重練之意圖所載時戳不能作檔名，封存改用 ${to}`).length
+                await addNotes(e, ['a', 'b', 'c'], ['甲'])
+                const rec = await e.stores.cores.get('k')
+                const plan = await regenCore(e.stores, '甲', opOf(e, { dryRun: true }))
+                assert.deepEqual([plan.plan.stamp, note(plan, CLOCK.stamp8())], [CLOCK.stamp8(), 1], '未給 opt.stamp 者取時鐘')
+                const r = await regenCore(e.stores, '甲', opOf(e, { stamp: 'T9' }))
+                assert.deepEqual([r.ok, note(r, 'T9'), r.archived.length, r.archived.every((f) => f.includes('T9') && fs.existsSync(f))], [true, 1, 2, true])
+                assert.equal(r.messages[0], `概念「甲」：現為 v2（依據 ${rec.noteCount} 篇），可用筆記 3 篇；前次重練（時戳不能作檔名）未完成，續作`)
+                const it = readRegenIntents(e.dirs).cores.k
+                assert.deepEqual([it.done, it.stamp, it.at, store.load('k').status, (await e.stores.cores.select()).length], [true, 'T9', '2026-10-02T00:00:00+08:00', 'missing', 0])
+                await runStage(e, scriptAi({ draft: draftAll }), {}, { clock: CLOCK })
+                assert.equal((await e.stores.cores.select()).length, 1)
+            }
+        })
+
+        it('回退之續作:標記讀不到者拒絕而不當成已完成,什麼都不改;可讀後重跑即續作。登錄時刻無法比較之待判維持未結並寫明', async () => {
+            const { e } = await twoVersions()
+            assert.equal((await rollbackCore(e.stores, '甲', opOf(e, { toVersion: 1 }))).ok, true)
+            const mark = dirtyFileOf(coreAuxDirs(e.dirs), 'k')
+            markDirty(coreAuxDirs(e.dirs), 'k', AT)
+            const h = await putHold(e.stores.holds, { object: 'core', oid: 'k', std: 'ES3', reason: '待查', next: '覆核', owner: 'user' }, AT)
+            const odd = await putHold(e.stores.holds, { object: 'claim', oid: 'k:C1', std: 'ES9', reason: '待查', next: '覆核', owner: 'user' }, AT)
+            await e.stores.holds.replace({ ...await e.stores.holds.get(odd.id), at: '2026-10-01' })
+            const statusOf = async () => [(await e.stores.holds.get(h.id)).status, (await e.stores.holds.get(odd.id)).status]
+            const was = listingOf(rootOf(e))
+            for (const o of [{}, { toVersion: 1 }, { dryRun: true }]) {
+                const r = await withFault('lstatSync', (f) => same(f, mark), () => rollbackCore(e.stores, '甲', opOf(e, o)))
+                assert.deepEqual([r.ok, r.refused, r.archived, r.holdsResolved], [false, 'state-unreadable', [], []])
+                assert.match(r.messages.at(-1), /^概念「甲」：投影未完成之標記讀不到（.*EIO.*），無從判定前次回退是否完成，不續作/)
+            }
+            assert.deepEqual([listingOf(rootOf(e)), await statusOf()], [was, ['open', 'open']])
+            const unread = '另有 1 則待判之登錄時刻無法與前次回退之時刻比較，維持未結'
+            const plan = await rollbackCore(e.stores, '甲', opOf(e, { dryRun: true }))
+            assert.deepEqual([plan.plan.holds, plan.messages[0], plan.messages.length], [[h.id], unread, 2])
+            const r = await rollbackCore(e.stores, '甲', opOf(e, { toVersion: '1' })) // 版本收數字字串
+            assert.deepEqual([r.ok, r.holdsResolved, r.messages.filter((m) => m === unread).length, fs.existsSync(mark), await statusOf()], [true, [h.id], 1, false, ['resolved', 'open']])
+        })
+
+        it('還原之續作:標記讀不到即拋,待判不結案;可讀後重跑即補投影並結案', async () => {
+            const { e, h } = await revived()
+            const mark = dirtyFileOf(coreAuxDirs(e.dirs), 'k')
+            markDirty(coreAuxDirs(e.dirs), 'k', AT)
+            await assert.rejects(withFault('lstatSync', (f) => same(f, mark), () => revive(e)), /投影未完成之標記讀不到（.*EIO/)
+            assert.deepEqual([(await e.stores.holds.get(h.id)).status, fs.existsSync(mark)], ['open', true])
+            const r = await revive(e)
+            assert.deepEqual([r.resumed, r.holdsResolved, fs.existsSync(mark), fs.existsSync(`${e.dirs.core}/k.md`)], [['C1'], [h.id], false, true])
+        })
+
+        it('維護:標記目錄讀不到即拋(當成沒有標記者,記錄寫出前中斷之核心會另配 id 重新提煉);清掃:單一標記讀不到者該核心之待判不結案、告警,可讀後照判', async () => {
+            const e = mkEnv(['a', 'b', 'c'].map((id) => ({ id, concepts: ['甲'] })))
+            const aux = coreAuxDirs(e.dirs)
+            markDirty(aux, 'm', AT)
+            const h = await putHold(e.stores.holds, { object: 'claim', oid: 'm:C1', std: 'ES9', reason: '待查', next: '覆核', owner: 'user' }, AT)
+            const ai = scriptAi({ draft: draftAll })
+            await assert.rejects(withFault('lstatSync', (f) => same(f, aux.dirty), () => runStage(e, ai, {}, { clock: CLOCK })), /投影未完成之標記讀不到/)
+            assert.deepEqual([ai.calls.length, (await e.stores.cores.select()).length, fs.existsSync(dirtyFileOf(aux, 'm'))], [0, 0, true])
+
+            const sweep = async () => {
+                const log = recLog()
+                const stat = {}
+                await sweepStaleHolds({ stores: e.stores, store: coreStoreOf(e.dirs), aux, cores: [], notesById: new Map(), at: AT }, log, stat)
+                return [(await e.stores.holds.get(h.id)).status, stat.holdsSwept || 0, log.lines.filter((l) => /提煉維護失敗\[m\]：待判清掃未判其核心是否仍在，留待下輪：.*EIO/.test(l)).length]
+            }
+            fs.rmSync(dirtyFileOf(aux, 'm'))
+            assert.deepEqual(await withFault('lstatSync', (f) => same(f, dirtyFileOf(aux, 'm')), sweep), ['open', 0, 1])
+            assert.deepEqual(await sweep(), ['resolved', 1, 0], '對照：讀得到而確實沒有標記')
         })
     })
 })

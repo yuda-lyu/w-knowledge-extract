@@ -11,6 +11,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { scriptOf, strictTextOf as str, sha1, canonOf, jsonClone as clone } from '../core/capturePackage.mjs'
+import { strictReader, strListOf } from '../core/extractOptions.mjs'
 import { itemsInScopeOf, scriptBadOf } from './coreStandards.mjs'
 import { ITEM_TEXT_FIELDS, SIDE_TEXT_FIELDS } from '../stores/coreState.mjs'
 import { es5RowsOf } from './conflictDisposition.mjs'
@@ -76,19 +77,20 @@ function fixValue(v, script) {
  * 核心之存量確定性處置
  *
  * @param {Object} state 輸入核心狀態(不修改)
- * @param {Object} [ctx={}] 輸入 { stds:Array(預設全部), at:String, conflictEndsOf:(邊 id)=>[a, b]|null(ES5;未給不處置), rs4HeldOf:(邊 id)=>Boolean,
+ * @param {Object} [ctx={}] 輸入 { stds:Array(未給＝全部;空陣列＝一項都不處置), at:String, conflictEndsOf:(邊 id)=>[a, b]|null(ES5;未給不處置), rs4HeldOf:(邊 id)=>Boolean,
  *   locale?:語言設定或字形政策(ES3 之修正依之;非繁體中文之語言為恆等、無改動;未給＝臺灣正體),
  *   produced?:不呼叫 AI 之產出鏈(core/producedChain 之 standardsFixProducedOf 之產物;升版而寫 changelog 時帶入其 produced 欄,未給不寫——預演不必給) }
  * @returns {Object} 回傳 { state, changes:[{ std, id, what }], touched:Array(條目 id;不含 essence), bumped:Boolean, seenRemoved:Array(邊 id) }
- * @throws {Error} ctx.locale 不合時拋出
+ * @throws {Error} ctx 給了而非一般物件、ctx.stds 給了而非非空字串之陣列、ctx.locale 不合時拋出
  * @example
  * const s = coreStateOf({ claims: [{ text: '软件开发', sources: ['n1'] }] }).state
  * const r = coreFixOf(s, { stds: ['ES3'], at: 'T1' })
  * console.log(r.changes.map((c) => [c.std, c.id]), r.state.claims[0].text, s.claims[0].text)
  * // => [ [ 'ES3', 'C1' ] ] 軟件開發 软件开发
  */
-export function coreFixOf(state, ctx = {}) {
-    const stds = new Set(isarr(ctx.stds) && ctx.stds.length ? ctx.stds : CORE_FIX_STDS)
+export function coreFixOf(state, ctx) {
+    const stds = new Set(strListOf(strictReader('coreFixOf', ctx, 'ctx'), 'stds') ?? CORE_FIX_STDS)
+    ctx = ctx ?? {}
     const at = str(ctx.at)
     const script = scriptOf(ctx.locale, 'coreFixOf 之 ctx.locale')
     const bad = (t) => typeof t === 'string' && scriptBadOf(script, t) > 0

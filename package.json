@@ -1,6 +1,6 @@
 {
   "name": "w-knowledge-extract",
-  "version": "1.0.119",
+  "version": "1.0.120",
   "description": "通用知識提煉之管線:核心知識提煉、變更更新與檢定標準",
   "main": "dist/w-knowledge-extract.umd.js",
   "dependencies": {
@@ -13,7 +13,7 @@
   "devDependencies": {
     "w-data-pipeline": "^1.0.94",
     "w-dispatch-ai": "^1.0.177",
-    "w-orm-lmdb": "^1.0.128",
+    "w-orm-lmdb": "^1.0.129",
     "w-package-tools": "^1.1.45"
   },
   "scripts": {

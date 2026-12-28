@@ -35,8 +35,9 @@
   - 測試:摘要套件之 `test/unit-core.test.mjs`(判定小組);本套件 `unit-extract-bench`(角色、題組、指紋)。
 - **STD-22 存量處置工具(存量:不合格 → 修正 → 修不了 → 移除)**:本套件側為核心之確定性處置——`standards/coreStockFix.coreFixOf`(可修 ES3 正體、ES5 衝突去向;其餘違反不改寫)＋`standards/stockFix.{planCoreStockFix, applyCoreStockFix, verifyCoreStockChain, rollbackCoreStockFix, readCoreStockLedger}`(預演 → 套用 → 連鎖驗證 → 回退);修不了者逐(標準,條目)登錄 `core:<核心>:<標準>` 使用者待判。**寫入者由呼叫端負責取執行鎖(與管線互斥)、備份與同意**;筆記層與抓取層之存量處置屬各上游套件。
   - 目標取自符合度掃描(`auditExtractStandards`,同一判定);程序:預設預演(不寫)。
-  - 連鎖與落盤:ES3 只改違規處且網址不轉,沿革記 stock-fix 並升版;ES5 把已見而無去向之衝突移出 seenConflicts;寫入與維護走同一落盤 `stores/coreProjection.coreWriterOf`,回退(restore)不驗不變式;RS3 改字形時以 `standards/stockFix.edgeSeenSyncOf` 同步邊庫快照與檢核紀錄。
-  - 測試:`unit-extract-stockfix`（核心 ES3／ES5 之預演、套用、連鎖斷言、回退〔回退＝撤銷〕）。
+  - 連鎖與落盤:ES3 只改違規處且網址不轉,沿革記 stock-fix 並升版;ES5 把已見而無去向之衝突移出 seenConflicts;寫入與維護走同一落盤 `stores/coreProjection.coreWriterOf`,回退(restore)不驗不變式;RS3 改字形時以 `standards/stockFix.edgeSeenSyncOf` 同步邊庫快照：關聯先存邊、再呼叫、再記帳列，故每換一條邊即於回呼之內以磁碟現值判並寫回（返回後才存檔者，中止於其間即遺失換值，而重跑時該邊已非須修者）；以同一組值再次呼叫者回傳相同（關聯之回呼契約）——換過之值記於快照之 `swaps`（`{ <邊 id>: { from, to } }`；回退換回時移除），現值已是新值而沒有同一組紀錄者為原就如此，不回 `seen`（否則回退會改掉不是本工具所換之值）；提煉段整份重建快照時（`relationImpact.edgeSnapshotOf`，唯一之另一寫入處）只留其值未變者；舊快照沒有此欄者視為沒換過，不算壞檔。同一時刻之列由抓取套件之寫列器接續 `seq`，與關聯之列不重號；回退列另以對象種類與 id 對應，不連帶排除他列。
+  - 套用時以現值重驗而狀態檔讀不到者,不登錄待判、不結案,列 `errors` 留待重跑(基礎設施之失敗不轉使用者,EXT-27);連鎖斷言於核心記錄查無、md 不存在或沒有版號、任一讀不到時列 `problems`,`checked` 仍為受檢之列數。帳列與實際落地一致之作法見 `rulebook_resume.md`(EXT-43 第 11 項)。
+  - 測試:`unit-extract-stockfix`（核心 ES3／ES5 之預演、套用、連鎖斷言、回退〔回退＝撤銷〕;邊庫快照於回呼內寫回、中止後重跑;與關聯同一時刻共寫一本帳）。
 - **STD-25 存量處置之回退＝撤銷該次處置之效果**:回退只還原該次處置改過之單位,且只在現值仍為該次處置之結果時寫回;其後被改動者不覆寫、報 `conflicts`(該列不記回退列、仍列於帳;`acceptCurrent`(呼叫端以選項帶入)記取代列 `{ accepted:'current', units }`、值不動);單位已回到處置前者為已完成(可續作);處置前不存在之鍵刪除(不留 null;集合以 replace 寫整筆);記錄已不在者為衝突(不復活);缺 after 之值列即錯(無舊版退路)。待判列只動同一登錄(`rollbackStockHold`:open 且 since＝列之 at;有 before.hold 寫回、無則結案)。
   - 為何:摘要之整份 md 回寫另吞下游投影章與使用者新增之章,並使關聯之投影誤判手改。
   - 單位與判準:抓取套件 CS10 文件欄位／CS12 label、value(`rollbackPlanOf`,`core/stores/stockLedger`);摘要套件筆記 front 之鍵、`head`、`section:<章名>#<序>`(段數或章名序列不同 → 整份本文一單位),記錄之非同步鍵(同步鍵依組回之 md 重算);關聯套件邊之理由與被修之沿革理由(`edgeUnitsOf`;整邊全有或全無);本套件核心之整份狀態(現值之內容指紋＝帳列 `after.hash` 才寫回,舊列無指紋者比版次 `after.rev`;內容指紋同處置前者為已完成;指紋 `standards/coreStockFix.stateFingerprintOf` 去版次、渲染雜湊與條目／各方之衍生 evidence 欄——簿記與衍生不比;EXT-26)

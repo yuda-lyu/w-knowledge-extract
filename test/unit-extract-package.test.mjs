@@ -338,7 +338,6 @@ const LOCAL_SAME_NAMES = Object.freeze({
     keyOf: '筆記之內容鍵:還原撤回轉字串供雜湊(ops/reviveClaims)、維護保留 null 以判「md 讀不到」(stages/extractMaintain)——null 之語意不同',
     label: '逐棒日誌之席位標籤(stages/extractChain)與操作之標示(workflow/supportGate)',
     live: '條目非終態之判定(stores/coreDelta,對 findItem 之命中)與存活出處之過濾(stores/evidence)——對象不同',
-    load: '存量處置之讀狀態(standards/stockFix)與核心儲存之讀檔(stores/coreStore)',
     markOf: '狀態摘要之附註(stores/stateDigest)與重審項之標示(workflow/runPass)',
     noteOf: '代號 → 筆記 id(standards/supportCheck)、逐棒紀錄之回呼(workflow/aiCall)、裁決說明之單行化(workflow/verdicts)——語意不同',
     onCall: '逐棒紀錄之計數:動作鏈計 aiCalls 與嘗試(stages/extractChain)、同義專步計 synonymCalls(stages/synonymStep)後轉交',

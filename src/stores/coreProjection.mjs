@@ -13,11 +13,12 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { normalizeConcept, oneline, slugify, jsonClone as clone } from '../core/capturePackage.mjs'
+import { entryExists } from '../core/entryExists.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf, lineOf } from '../core/textSafe.mjs'
 import { mdText, readMd, writeMd } from '../core/summarizePackage.mjs'
 import { CORE_STATUS, isPrimaryCore, twinsOf } from './conceptSelection.mjs'
 import { createNoTopCache, saveNoTopCache } from './contentCache.mjs'
-import { clearDirty, dirtyFileOf, markDirty, readMdStrict, twinsDueOf } from './coreResume.mjs'
+import { clearDirty, diskMdHashOf, hasDirty, markDirty, readMdStrict, twinsDueOf } from './coreResume.mjs'
 import { checkInvariants, citedNotesOf, essenceNeedOf } from './coreState.mjs'
 import { ARCHIVE_TAGS, coreAuxDirs, coreStoreOf, mdHashOf } from './coreStore.mjs'
 import { NO_TOP_CACHE_FILE } from './extractFiles.mjs'
@@ -48,6 +49,7 @@ export const programWriteProblems = (before, after, touched = []) => checkInvari
  * @param {Array} cores 輸入核心記錄陣列
  * @param {Object} dirs 輸入 deps.dirs
  * @returns {Object} 回傳 { id }(復活者沿用 merged 記錄之 id;呼叫端只取 id)
+ * @throws {Error} 核心 md 之有無讀不到(當成未占用者,其後以投影覆寫之),或無法配發不撞號之 id 時拋出
  * @example
  * need test in nodejs.
  *
@@ -58,7 +60,7 @@ export function newCoreIdOf(t, cores, dirs) {
     // 狀態檔之占用只認可讀者(ok、recovered;四態分流表):壞檔無上一版、他版、讀不了者由選中時之載入隔離並記 ERROR,不以之改種子(否則該概念
     //   永遠配到 -1 之 id,原檔隔離後亦不回頭);核心 md 現存者仍算占用(投影不可無聲覆寫)
     const store = coreStoreOf(dirs)
-    const taken = (id) => byId.has(id) || fs.existsSync(path.join(dirs.core, `${id}.md`)) || ['ok', 'recovered'].includes(store.load(id).status)
+    const taken = (id) => byId.has(id) || entryExists(path.join(dirs.core, `${id}.md`), '核心 md') || ['ok', 'recovered'].includes(store.load(id).status)
     const seed = t.scope === 'category' ? `core|category|${t.concept}` : `core|${t.concept}`
     const first = slugify(t.concept, seed)
     const rec = byId.get(first)
@@ -287,9 +289,10 @@ async function closeDirty(env, domain, rec, due) {
  * await repairCore(env, domain, { id, rec, file, state, lost: false })
  */
 export async function repairCore(env, domain, o) {
+    // 磁碟之 md 先讀(讀不到即拋),再隔離壞檔
+    const diskHash = diskMdHashOf(o.file)
     const moved = o.lost ? '' : env.store.quarantine(o.id, env.stamp)
     const state = highWater(clone(o.state), o.rec)
-    const diskHash = fs.existsSync(o.file) ? mdHashOf(fs.readFileSync(o.file, 'utf8')) : ''
     const rendered = renderOf(state, domain, env, o.id)
     state.renderHashes = [...new Set([diskHash, rendered.hash].filter(Boolean))]
     const written = underMark(env, o.id, () => env.store.save(o.id, state, { expectRev: null }))
@@ -319,7 +322,7 @@ export function twinRedirectBodyOf(o) {
  */
 function twinMdOf(file) {
     const md = readMdStrict(file)
-    return md || (fs.existsSync(file) ? { front: {}, body: '' } : null)
+    return md || (entryExists(file, '分身之 md') ? { front: {}, body: '' } : null)
 }
 
 /**
@@ -330,7 +333,7 @@ function twinMdOf(file) {
  * @returns {String} 回傳路徑;無則 ''
  */
 function mergedMdOf(env, id) {
-    if (!fs.existsSync(env.aux.archive)) return ''
+    if (!entryExists(env.aux.archive, '封存目錄')) return ''
     const name = fs.readdirSync(env.aux.archive).filter((f) => f.startsWith(`${id}.md.${ARCHIVE_TAGS.merged}-`)).sort().pop()
     return name ? path.join(env.aux.archive, name).replace(/\\/g, '/') : ''
 }
@@ -437,7 +440,7 @@ export async function persistMechanical(env, domain, o) {
  * @param {Object} deps 輸入 { stores:{ notes, cores }, dirs, clock, log, domain(提煉 domain) }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { write:(o:{ id, file, state, expectRev, before, touched })=>Promise(落盤後之狀態),
  *   restore:(o:{ id, file, state, expectRev })=>Promise(回退:寫回處置前之整份狀態,不驗不變式),
- *   redo:(o:{ id, file, state(磁碟現值) })=>Promise(補做前次中斷之投影〔dirty 標記在者〕;回傳現行狀態), derive:(state)=>state(落盤前之衍生,原地;
+ *   project:(o:{ id, file, state(磁碟現值) })=>Promise(以狀態重建投影;回傳現行狀態), redo:(同 project 之引數)=>Promise(只在 dirty 標記仍在時補做前次中斷之投影;回傳現行狀態), derive:(state)=>state(落盤前之衍生,原地;
  *   回退判「已回到處置前」以之比對), store(核心狀態庫) }
  * @example
  * need test in nodejs.
@@ -468,14 +471,14 @@ export async function coreWriterOf(deps) {
         saveNoTopCache(env, log)
         return out
     }
-    // 前次寫入中斷於狀態寫入之後(dirty 標記仍在)者補其投影;標記不在者不動
-    const redo = async (o) => {
-        if (!fs.existsSync(dirtyFileOf(aux, o.id))) return o.state
+    const project = async (o) => {
         const out = await writeProjections({ ...o, env, domain })
         saveNoTopCache(env, log)
         return out.state
     }
-    return { store: env.store, write: (o) => persist({ ...o, restore: false }), restore: (o) => persist({ ...o, restore: true }), redo, derive: (state) => deriveCoreState(env, domain, state) }
+    // 前次寫入中斷於狀態寫入之後(dirty 標記仍在)者補其投影;標記不在者不動;標記讀不到即拋(呼叫端尚未結案,排除後重跑即續作)
+    const redo = async (o) => (hasDirty(aux, o.id) ? project(o) : o.state)
+    return { store: env.store, write: (o) => persist({ ...o, restore: false }), restore: (o) => persist({ ...o, restore: true }), project, redo, derive: (state) => deriveCoreState(env, domain, state) }
 }
 
 /**

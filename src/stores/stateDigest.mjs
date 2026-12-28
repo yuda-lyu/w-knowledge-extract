@@ -3,7 +3,8 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { TERMINAL_SET, allItemsOf, emptyState, essenceLostOf, excludedSourcesOf, liveSourcesOf, unsupportedOf, withdrawnOf } from './coreState.mjs'
-import { cutAtChar, oneline, textValueOf as str } from '../core/capturePackage.mjs'
+import { cutAtChar, oneline } from '../core/capturePackage.mjs'
+import { cmpTime } from '../core/readValues.mjs'
 
 
 /**
@@ -93,7 +94,7 @@ export function stateDigest(state, opt = {}) {
             const sides = (d.sides || []).map((sd, k) => `side ${k}：${oneline(sd.position, null)}${sd.basis ? `〔${oneline(sd.basis, null)}〕` : ''}${(sd.claims || []).length ? `（引〔${sd.claims.join('〕〔')}〕）` : ''}${lostSides?.has(k) ? '（出處已撤）' : ''}`).join('｜')
             // 終審存疑只顯示至其後第一次提煉落盤(存疑產生之提煉落帳時 proposedAt 即其時刻):給起草端至少一次拆解之機會,
             //   但不讓同一則懷疑逐批呈現而累積成拆解(第二方被第一方之懷疑帶著走);md 與終審所見之觸及條目常駐(opt.allDoubts)
-            const doubt = d.status === 'open' && isobj(d.doubt) && (opt.allDoubts === true || str(d.doubt.at) >= str(s.proposedAt)) ? `｜終審存疑（${oneline(d.doubt.reason, null)}）：${oneline(d.doubt.note, null)}` : ''
+            const doubt = d.status === 'open' && isobj(d.doubt) && (opt.allDoubts === true || cmpTime(d.doubt.at, s.proposedAt) >= 0) ? `｜終審存疑（${oneline(d.doubt.reason, null)}）：${oneline(d.doubt.note, null)}` : ''
             lines.push(`〔${d.id}〕${d.status === 'resolved' ? '（已解決）' : ''}${oneline(d.question, null)}${sides ? `｜${sides}` : ''}${doubt}${markOf(d)}`)
         }
     }

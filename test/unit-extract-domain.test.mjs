@@ -638,7 +638,8 @@ describe('unit-extract-domain', function() {
     })
 
     it('主張種類不可覆寫:工廠不收、詞彙表拒收;注入者改種類即形狀不合', () => {
-        assert.deepEqual(createExtractDomain({ claimKinds: ['rule'] }).claimKinds, DEFAULT_CLAIM_KINDS, '工廠不收此選項')
+        assert.throws(() => createExtractDomain({ claimKinds: ['rule'] }), { message: 'createExtractDomain 之 opt 含不認得之鍵：claimKinds（可用：vocab、limits、prompts、locale）' })
+        assert.deepEqual(createExtractDomain({}).claimKinds, DEFAULT_CLAIM_KINDS)
         assert.throws(() => createExtractDomain({ vocab: { claimKinds: ['rule'] } }), /^Error: vocab 含不認得之鍵：claimKinds/)
         assert.match(extractDomainShapeProblems({ ...createExtractDomain({}), claimKinds: ['rule', 'pitfall'] }).join('；'), /claimKinds 須為內建之主張種類/)
     })

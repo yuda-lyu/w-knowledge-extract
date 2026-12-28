@@ -13,7 +13,9 @@ import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
+import { entryExists } from '../core/entryExists.mjs'
 import { readMd } from '../core/summarizePackage.mjs'
+import { mdHashOf } from './coreStore.mjs'
 import { coreLedgerKeyOf } from './extractLedger.mjs'
 
 /** 標記內「其後須併入分身」之行 */
@@ -58,6 +60,20 @@ export function readMdStrict(file) {
 }
 
 /**
+ * 磁碟上核心 md 現值之雜湊(記入已知之渲染雜湊,重建投影時不當成手改)
+ *
+ * @param {String} file 輸入核心 md 路徑
+ * @returns {String} 回傳雜湊;檔不存在為 ''
+ * @throws {Error} 檔之有無或內容讀不到時拋出
+ * @example
+ * console.log(diskMdHashOf('不存在之檔.md') === '')
+ * // => true
+ */
+export function diskMdHashOf(file) {
+    return entryExists(file, '核心 md') ? mdHashOf(fs.readFileSync(file, 'utf8')) : ''
+}
+
+/**
  * 投影未完成之標記檔之路徑
  *
  * @param {Object} aux 輸入 coreAuxDirs 之產物(取 dirty)
@@ -68,6 +84,31 @@ export function readMdStrict(file) {
  * // => s/dirty/c1
  */
 export const dirtyFileOf = (aux, id) => path.join(aux.dirty, id)
+
+/**
+ * 標記檔或標記目錄是否存在:讀不到(占用、權限)即拋——不當成沒有。當成沒有者會略過未完成之投影,或把仍待接續之核心判為已不在
+ *
+ * @param {String} file 輸入路徑
+ * @returns {Boolean} 回傳是否存在
+ * @throws {Error} 存在與否讀不到時拋出(原錯誤為 cause)
+ * @example
+ * console.log(hasMarker('no/such/dir/c1'))
+ * // => false
+ */
+export const hasMarker = (file) => entryExists(file, '投影未完成之標記')
+
+/**
+ * 該核心有無投影未完成之標記(hasMarker:讀不到即拋)
+ *
+ * @param {Object} aux 輸入 coreAuxDirs 之產物(取 dirty)
+ * @param {String} id 輸入核心 id
+ * @returns {Boolean} 回傳是否有
+ * @throws {Error} 存在與否讀不到時拋出
+ * @example
+ * console.log(hasDirty({ dirty: 'no/such/dir' }, 'c1'))
+ * // => false
+ */
+export const hasDirty = (aux, id) => hasMarker(dirtyFileOf(aux, id))
 
 /** 標記之內容;不存在回 null,讀不到即拋(不當成沒有) */
 function dirtyTextOf(aux, id) {
@@ -168,4 +209,4 @@ export function regenHeldOf(intents = {}) {
     return { hasId: (id) => ids.has(id), hasKey: (c) => keys.has(coreLedgerKeyOf(c)) }
 }
 
-export default { coreMdFileOf, readMdStrict, dirtyFileOf, markDirty, twinsDueOf, clearDirty, regenHeldOf }
+export default { coreMdFileOf, readMdStrict, diskMdHashOf, dirtyFileOf, hasMarker, hasDirty, markDirty, twinsDueOf, clearDirty, regenHeldOf }

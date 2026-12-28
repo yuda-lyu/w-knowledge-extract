@@ -81,7 +81,7 @@ const ITEM_PREFIX = Object.freeze({ claims: 'C', disputes: 'D', parameters: 'P',
  * @throws {Error} 不在 ES_CASE_STDS 時拋出
  */
 function stdOf(std) {
-    if (!ES_CASE_STDS.includes(std)) throw new Error(`不認得之逐案題組標準：${std}（可用：${ES_CASE_STDS.join('、')}）`)
+    if (!ES_CASE_STDS.includes(std)) throw new Error(`不認得之逐案題組標準（可用：${ES_CASE_STDS.join('、')}）`)
     return std
 }
 
@@ -98,7 +98,7 @@ function stdOf(std) {
  */
 export function esPageSizeOf(std, pageSize) {
     stdOf(std)
-    if (pageSize !== undefined && pageSize !== null && !(Number.isInteger(pageSize) && pageSize > 0)) throw new Error(`每頁案數須為正整數，收到 ${JSON.stringify(pageSize)}`)
+    if (pageSize !== undefined && pageSize !== null && !(Number.isInteger(pageSize) && pageSize > 0)) throw new Error('每頁案數須為正整數')
     if (std === ES8.std) return 1
     return pageSize || ES_CASE_PAGE_SIZE
 }

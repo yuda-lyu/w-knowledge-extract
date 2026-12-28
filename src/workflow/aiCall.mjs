@@ -17,6 +17,7 @@
 
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import { cutAtChar, textValueOf as str } from '../core/capturePackage.mjs'
+import { numOr } from '../core/readValues.mjs'
 import { wellFormedOf } from '../core/textSafe.mjs'
 
 /** 席位未給 minAttemptMs 時之最低嘗試(w-dispatch-ai 之預設最低嘗試;截止歸類用) */
@@ -90,7 +91,7 @@ function noteOf(onCall, entry) {
 function stoppedOf(r, seat, d) {
     if (r?.ok) return null
     if (r?.netDown === true) return { ok: false, error: 'stopped', stopped: true, netDown: true, cause: cutAtChar(str(r?.error), 120) }
-    const minAttempt = Number(seat?.minAttemptMs) > 0 ? Number(seat.minAttemptMs) : MIN_ATTEMPT_MS
+    const minAttempt = numOr(seat?.minAttemptMs, 0) || MIN_ATTEMPT_MS
     if (d.aware && (d.shouldStop() === true || (r?.errorType === 'budget' && d.remainingMs() < minAttempt))) return { ok: false, error: 'stopped', stopped: true, cause: cutAtChar(str(r?.error), 120) }
     return null
 }

@@ -15,6 +15,7 @@
 // 【失敗】終審席失敗 → 不套用、待審保留(下次再裁);截止(給了 shouldStop 時到點或預算耗盡)或斷網 → 回 stopped、不計失敗。
 //   呼叫一律經 workflow/aiCall 之 extractAiCall(截止與斷網之歸類只此一份)。
 
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { applyVerdicts, pendingReviewOps } from './verdicts.mjs'
 import { checkInvariants, setExcluded, TERMINAL_OPS, opIdOf } from '../stores/coreState.mjs'
 import { queuePendingReview } from '../stores/coreDelta.mjs'
@@ -54,8 +55,8 @@ export function pendingReviewPromptOf(o) {
     const ops = pend.ops.map((op) => ({
         ...op,
         sources: toCodes(op.sources || []),
-        ...(Array.isArray(op.sides) ? { sides: op.sides.map((sd) => (sd && typeof sd === 'object' && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
-        ...(Array.isArray(op.sides_add) ? { sides_add: op.sides_add.map((sd) => (sd && typeof sd === 'object' && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
+        ...(Array.isArray(op.sides) ? { sides: op.sides.map((sd) => (isPlainObj(sd) && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
+        ...(Array.isArray(op.sides_add) ? { sides_add: op.sides_add.map((sd) => (isPlainObj(sd) && sd.sources !== undefined ? { ...sd, sources: toCodes(sd.sources) } : sd)) } : {}),
     }))
     const touched = touchedText(state, ops)
     const prompt = domain.buildReviewPrompt({ concept, scope, mode: 'pending', ops, batch, touched, rulesText: rulesTextOf(domain, state) })

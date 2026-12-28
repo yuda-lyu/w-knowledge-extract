@@ -28,10 +28,12 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { given, checkKeys, resolveDirsCfg, applyConceptFold, promptOverridesOf, promptDomainConflicts, promptDomainOf, promptsForDomain, mergeDomains, resolveDataCfg, resolveLocale } from './core/capturePackage.mjs'
 import { createRelateDomain, pickRelateVocab, relateDomainNeedsOf } from './core/relatePackage.mjs'
 import { resolveExtractVocab, extractVocabWarningsOf } from './core/vocab/extractVocab.mjs'
 import { createExtractDomain, extractDomainShapeProblems, extractFeatureProblems, EXTRACT_PROMPT_SIGS, EXTRACT_DOMAIN_MEMBERS } from './domain/extractDomain.mjs'
+import { strictReader } from './core/extractOptions.mjs'
 
 /**
  * 提煉所用之集合(對外名;提煉子階段與維運 API 讀寫者):筆記(摘要套件寫入;提煉寫其提煉端欄位)、核心記錄、邊庫(關聯套件寫入;提煉讀之)、
@@ -144,7 +146,7 @@ export function resolveExtractDirs(workDir, dirsCfg, extra = {}) {
  *   relateDomainNeedsOf),未給即以關聯套件之 createRelateDomain(pickRelateVocab(詞彙)) 自建
  * @returns {Object} 回傳 { data:{ vocab }(原給), vocab(已解析), locale(語言設定:抓取套件 resolveLocale 之產物), folds:{ fold, clueFold }, domains:{ extract, relate }(生效之一份),
  *   warnings:Array(詞彙之警告;容量與判定小組同家之警告不在此——見 core/extractSettings 之 extractWarningsOf 與 settings.warnings) }
- * @throws {Error} opt 含不認得之鍵、settings 不含 extract、cfg.lang 不合、cfg.data 形狀不合、詞彙表不合規格、cfg.conceptFold 型別不合、opt.prompts 不合(非物件、不認得之鍵、
+ * @throws {Error} cfg 或 opt 給了而非一般物件、opt 含不認得之鍵、opt.vocab 給了而非一般物件、settings 不含 extract、cfg.lang 不合、cfg.data 形狀不合、詞彙表不合規格、cfg.conceptFold 型別不合、opt.prompts 不合(非物件、不認得之鍵、
  *   值非函數)、opt.domains 非物件或含不認得之鍵、提示詞覆寫與注入之 domain 同給、注入之 domain 缺恆必填之成員或不合成員表之形狀、
  *   關聯 domain 缺成員、檢定標準開啟而缺判定小組之必填席位或 domain 之對應成員時拋出
  * @example
@@ -155,9 +157,11 @@ export function resolveExtractDirs(workDir, dirsCfg, extra = {}) {
  * // => 天文學 [ 'principle', 'rule', 'pitfall', 'temporal' ] 衝突或反例
  */
 export function createExtractRuntime(cfg, settings, opt = {}) {
-    if (!isobj(cfg)) cfg = {}
-    if (!isobj(opt)) opt = {}
-    checkKeys(opt, RUNTIME_OPT_KEYS, 'createExtractRuntime 之 opt')
+    // 給了而非一般物件即拋:改用空物件者,語言、詞彙、注入之 domain 之覆寫全部不生效而無提示
+    strictReader('createExtractRuntime', cfg, 'cfg')
+    const rd = strictReader('createExtractRuntime', opt, 'opt', RUNTIME_OPT_KEYS)
+    cfg = cfg ?? {}
+    opt = opt ?? {}
     if (!isobj(settings?.extract)) throw new Error('createExtractRuntime 需要解析後之 settings(含 extract)')
 
     // ── 語言設定(cfg.lang;抓取套件之 core/locale):提示詞之輸出語言句、字形政策、折疊方向——與抓取套件同讀此一份 ──
@@ -165,7 +169,7 @@ export function createExtractRuntime(cfg, settings, opt = {}) {
 
     // ── 資料與詞彙(設定錯誤在建構期即爆)、概念鍵之折疊(檔頭)──
     const data = resolveExtractData(cfg.data)
-    const vocabIn = isobj(opt.vocab) ? opt.vocab : data.vocab
+    const vocabIn = rd.strict('vocab', data.vocab, isPlainObj, 'an object')
     const vocab = resolveExtractVocab(vocabIn)
     const folds = applyConceptFold(cfg.conceptFold, vocab, locale)
 

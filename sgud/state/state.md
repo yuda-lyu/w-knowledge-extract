@@ -1,12 +1,12 @@
-# 現況（w-knowledge-extract）— 2026-12-26
+# 現況（w-knowledge-extract）— 2026-12-28
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。
 > **路徑基準**：原始碼在 `src/`，下文與分檔所列檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
 
 ## 身分與位置
 
-- 套件名 `w-knowledge-extract`（`package.json` 之 version 現為 1.0.115；版號由發布流程升）。入口 `src/WKnowledgeExtract.mjs`（只有具名匯出，無 default；鐵則 13）、總組裝 `createKnowledgeExtract`、執行期件 `createExtractRuntime`、物件 `extractObject.mjs`；`main` 指 `dist/w-knowledge-extract.umd.js`。`unit-extract-package` ④ 之「舊名」為暫名 `w-knowledge-extractor`／`createKnowledgeExtractor`／`WKnowledgeExtractor`（負向守門）。
-- 依賴（2026-12-26 對 `package.json`；須 Node.js 24 以上，`wsemi` 之要求）：抓取 npm `w-knowledge-capture` ^1.0.107（埠 `core/capturePackage.mjs`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`）、摘要 npm `w-knowledge-summarize` ^1.0.98（埠 `core/summarizePackage.mjs`）、關聯 npm `w-knowledge-relate` ^1.0.96（埠 `core/relatePackage.mjs`；測試橋接 `test/tools/relateForTest.mjs` 另取 `w-knowledge-relate/test/tools/relateTestKit.mjs`）、`wsemi` ^1.9.127、`json5` ^2.2.3（`standards/parse.mjs` 之寬鬆 JSON）；devDependencies：`w-data-pipeline` ^1.0.92、`w-dispatch-ai` ^1.0.175、`w-orm-lmdb` ^1.0.123（測試用）、`w-package-tools`（`toolg/`；mocha 隨之安裝）。
+- 套件名 `w-knowledge-extract`（`package.json` 之 version 現為 1.0.119；版號由發布流程升）。入口 `src/WKnowledgeExtract.mjs`（只有具名匯出，無 default；鐵則 13）、總組裝 `createKnowledgeExtract`、執行期件 `createExtractRuntime`、物件 `extractObject.mjs`；`main` 指 `dist/w-knowledge-extract.umd.js`。`unit-extract-package` ④ 之「舊名」為暫名 `w-knowledge-extractor`／`createKnowledgeExtractor`／`WKnowledgeExtractor`（負向守門）。
+- 依賴（2026-12-28 對 `package.json`；須 Node.js 24 以上，`wsemi` 之要求）：抓取 npm `w-knowledge-capture` ^1.0.110（埠 `core/capturePackage.mjs`；指定詞 `w-knowledge-capture/src/WKnowledgeCapture.mjs`）、摘要 npm `w-knowledge-summarize` ^1.0.101（埠 `core/summarizePackage.mjs`）、關聯 npm `w-knowledge-relate` ^1.0.100（埠 `core/relatePackage.mjs`；測試橋接 `test/tools/relateForTest.mjs` 另取 `w-knowledge-relate/test/tools/relateTestKit.mjs`）、`wsemi` ^1.9.129、`json5` ^2.2.3（`standards/parse.mjs` 之寬鬆 JSON）；devDependencies：`w-data-pipeline` ^1.0.94、`w-dispatch-ai` ^1.0.177、`w-orm-lmdb` ^1.0.128（測試用）、`w-package-tools`（`toolg/`；mocha 隨之安裝）。
 - 被誰用：使用端經 `w-knowledge-extract/src/WKnowledgeExtract.mjs` 取用；本套件在最上層，無下游套件。
 - 發布狀態：已依自有套件佈局重整（2026-11-02）；發布與推送由使用者與自動化流程處理。
 
@@ -23,6 +23,9 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-28 | 主控驗收 kx1710b：`regenCore` 之一般成功與預演亦回 `coreId`（所重練之核心）；自備之隨機檢查（一般之存量處置、回退、重練各於隨機之寫入前連續中斷 1～6 次或注入一次讀取失敗，最後不中斷地重跑，核對有效帳列與實際狀態、投影、待判、封存原文，且同名之另一個核心逐位元組不變）後全套 | 1350 組 0 不合（改前之 `src` 300 組有 116 組不合）；1766 通過／0 失敗／14 待決 |
+| 2026-12-28 | kx1710b：重送同一維運指令不動到另一個核心、檔案有無讀不到即拋（EXT-43）、存量處置之帳列與落地一致（STD-22）、邊庫快照記下本套件換過之值（STD-18）、同時刻重審項依 id（EXT-46）後全套（`npm test`，經 quiet-run 鎖） | 1766 通過／0 失敗／14 待決（待決皆為真 AI 案）；故障矩陣 3264 格：通過 3244、依既定規則保留 20、未通過 0；中斷點與重跑 48 格皆合於應然；提示詞標準檔 16 檔不變；一般內容之產出除快照之新欄 `swaps` 與兩處刻意之改變外與改前相同；變異：逐項改回 47 項全數轉紅，機械 919 項中跑 536 項（改動行每行至少一項），存活 52 項中補案 42、既有案即可殺 1、等價 9；`dist/`、`docs/` 未重產 |
+| 2026-12-28 | kx1710：入口參數給了而無效即拋（EXT-44）、時刻換成毫秒再比（EXT-46）、編號與內部參數之讀法（EXT-47）、中斷標記分辨「沒有」與「讀不到」（EXT-43）、邊庫快照每換一條即寫回後全套（`npm test`，經 quiet-run 鎖） | 1736 通過／0 失敗／14 待決（待決皆為真 AI 案）；故障矩陣 3008 格：通過 2988、依既定規則保留 20、未通過 0；提示詞標準檔 16 檔不變；以改前之測試檔分別載入新舊 `src`，寫檔與提示詞共 9911 筆，不同者只在三處刻意之改變；變異：機械跑 359 項，存活 45 項中等價 18，其餘皆已有案可殺；`dist/`、`docs/` 未重產 |
 | 2026-12-27 | 相依升至 w-knowledge-summarize ^1.0.100（章名去頭尾之全形空白由其 `sectionsOf` 處理；1.0.117 配 1.0.99 時此類章讀不到）、wsemi ^1.9.128；測試補設定型別 `ptimer` 之樣本 | 整套（`npm test`，經 quiet-run 鎖）1692 通過／0 失敗／14 待測 |
 | 2026-12-26 | 相依升至摘要 1.0.98；內部檔 `core/strictOpts` 改名 `core/extractOptions`（與摘要套件之 `core/` 同名，守門案轉紅）後全套（`npm test`，經 quiet-run 鎖） | 1692 通過／0 失敗／14 待決（待決皆為真 AI 案）；以 1.0.115 寫出之狀態檔與帳檔 876 份由本版載入，舊版收而本版拒者 0；`dist/`、`docs/` 未重產 |
 | 2026-12-26 | 核心寫入之中斷與接續（EXT-43；故障矩陣）、選項之嚴格讀取（EXT-44）、狀態檔與帳檔驗形（EXT-45）、正本先寫（EXT-40）後全套（`npm test`，經 quiet-run 鎖） | 1692 通過／0 失敗／14 待決（待決皆為真 AI 案）；故障矩陣完整版 2984 格：通過 2964、依既定規則保留 20、未通過 0；提示詞標準檔 16 檔不變；一般內容之產出除回退情境外與改前逐位相同（12 情境 6287 值，不同 13 處皆在回退情境）；變異：自訂 59 處全殺，機械自 1631 處抽 280 項殺 268、等價 12；`dist/`、`docs/` 未重產 |
@@ -39,9 +42,11 @@
 |---|---|---|
 | 選題、選篇、3+3 工作流（起草／整合／審計／修訂／終審）、降級梯、截止感知；五 pass 失敗一律帶 `state`、pending 之 `stats` 與 runPass 同形 | 落地並為使用端所用 | EXT-06～10、EXT-29；`unit-extract-workflow`、`unit-selection`、`unit-extract-stage` |
 | 狀態為真理、投影（中斷之補做逐核心隔離；補做失敗之核心該輪不排維護，標記留待下輪）、四態分流、高水位、熔斷、先記後寫；讀回之狀態連同各清單之元素形狀一併檢查（不合者照壞檔處置：不改寫、不當成空核心） | 落地 | EXT-01～05、EXT-25／26；`unit-core-state`、`unit-extract-files`、`unit-extract-stage`、`unit-extract-failpaths` |
-| 維運寫入（`rollbackCore`、`reviveClaims`、`regenCore`）：外部檔於寫狀態檔前讀完；狀態檔已寫而其後中斷者，標記留存，再呼叫或下一輪補齊；持執行鎖之流程一份（`ops/opLock`），釋放失敗必告知（本體完成者附於回傳之訊息；本體拋錯者另拋新錯誤，`cause` 為原值、帶出原 `code`）；預演不取時刻 | 落地（2026-12-26） | EXT-14、EXT-18、EXT-40；`unit-extract-rollback`、`unit-extract-ops`、`unit-extract-failpaths` |
+| 維運寫入（`rollbackCore`、`reviveClaims`、`regenCore`）：外部檔於寫狀態檔前讀完；狀態檔已寫而其後中斷者，標記留存，再呼叫或下一輪補齊；持執行鎖之流程一份（`ops/opLock`），釋放失敗必告知（本體完成者附於回傳之訊息；本體拋錯者另拋新錯誤，`cause` 為原值、帶出原 `code`）；預演不取時刻；重練與回退以概念名選對象只在 `ops/opTarget` 一處（未完成者續作 → 已完成而待管線消化者不動 → 主核心），同名有兩個核心時重送同一指令不動到另一個 | 落地（2026-12-28） | EXT-14、EXT-18、EXT-40、EXT-43；`unit-extract-rollback`、`unit-extract-ops`、`unit-extract-failpaths`、`unit-extract-resume`〈⑩〉 |
 | 核心寫入於任一步中斷後可接續（提煉、維護、回退、還原、重練）：標記、分身待併、md 路徑、重練意圖之共用件在 `stores/coreResume`；正本先寫、`.prev` 後寫；未完成之重練由管線略過 | 落地（2026-12-26） | EXT-43、EXT-40；`unit-extract-resume`、`unit-extract-faults`（快速版入全套）；完整版 `node test/tools/faultMatrix.mjs --route both` |
-| 決定範圍、停止條件、批量、寫入目標之選項給了而無效即拋；空陣列＝一項都不選；七個讀寫資料之入口不收不認得之鍵 | 落地（2026-12-26） | EXT-44；`unit-extract-options` |
+| 決定範圍、停止條件、批量、寫入目標之選項，與必要之陣列、字串、計畫、意圖資料，給了而無效即拋；空陣列＝一項都不選；十一個入口不收不認得之鍵；會接進檔名之時戳須為單一檔名（舊意圖所載而不合者改用新時戳續作） | 落地（2026-12-26；2026-12-28 擴及處置帳、重設名單、重練意圖、執行期件與內建領域） | EXT-44；`unit-extract-options`、`unit-extract-resume` |
+| 兩個時刻之先後換成毫秒再比（`core/readValues.cmpTime`，10 站）；模型所給之裁決編號收數字字串；操作與欄位只收一般物件；內部參數無效時用具名之預設；同一時戳之另存檔加序號 | 落地（2026-12-28） | EXT-46、EXT-47；`unit-extract-values` |
+| 檔案（標記、狀態檔、上一版、md、封存）之有無讀不到時不當成沒有（`core/entryExists`；`src/` 不用 `existsSync`）；邊庫快照之換簽章於回呼內即寫回並記下換過之值（`swaps`） | 落地（2026-12-28） | EXT-43、STD-22；`unit-extract-resume`、`unit-extract-values`、`unit-extract-stockfix` |
 | 狀態檔載入時逐欄驗形（`stores/stateShape.STATE_SHAPE`）；失敗帳、影響留待、重練意圖、同義提議紀錄之驗形及於各讀取端所用之欄 | 落地（2026-12-26） | EXT-45、EXT-25；`unit-extract-shape`、`unit-extract-files` |
 | 待審裁決（pending；`tries`／`es9Tries`、逾次改登錄筆記層待判） | 落地 | EXT-10、EXT-27；`unit-extract-workflow`、`unit-extract-stage` |
 | 重審、撤出處／恢復、關聯變更之影響 ES10（`recheck.relationImpact` 預設關） | 落地 | EXT-14～21、STD-18；`unit-extract-lineage` |
@@ -49,7 +54,7 @@
 | 本質專步 ES6 v2 | 落地 | EXT-22；`unit-extract-stage` |
 | ES9 新進覆核（`supportCheck.enabled`，預設關）：骨架 `runSupportGate`、ES7 修訂路徑、原則 3 | 落地 | STD-12；`unit-extract-support`、`unit-extract-workflow` |
 | 四專步：爭議覆核 ES14、出處支持存量 ES9、失撐 ES8、同義 ES11（皆 `perRun > 0` 開啟，預設關） | 落地（分頁、中止、材料、席位、計次、豁免、雜湊含素材） | STD-15／12／23／21；`unit-extract-dispute`、`unit-extract-support`、`unit-extract-orphan`、`unit-extract-synonym` |
-| 檢定標準 ES1～ES17 之掃描（ES14 由狀態推得、ES11 總量與到期）與存量處置（`STOCK_STDS`；可修 ES3／ES5，其餘登錄待判） | 落地 | STD-08／22／25；`unit-extract-audit`、`unit-extract-standards`、`unit-extract-stockfix` |
+| 檢定標準 ES1～ES17 之掃描（ES14 由狀態推得、ES11 總量與到期）與存量處置（`STOCK_STDS`；可修 ES3／ES5，其餘登錄待判）；處置帳之有效列與落地一致（任一次寫入前中斷、三種重跑方式共 48 格）；回驗含記錄與 md 不在或讀不到 | 落地（帳列一致 2026-12-28） | STD-08／22／25、EXT-43；`unit-extract-audit`、`unit-extract-standards`、`unit-extract-stockfix`、`unit-extract-resume`〈⑪〉 |
 | 日誌與 report 契約（`EXTRACT_REPORT_KEYS` 為物件子階段鍵與階段名之同一實體；統計初值由契約生成；含 `holdsWaivedKept`、`synonymWaivedKept`、`recheckFailStreak`／`essenceFailStreak`、未知統計鍵 WARN） | 落地 | EXT-29；`unit-extract-log-contract` |
 | 層序（葉模型）、不經納入閘之寫入入口登記、入口名集 | 落地 | EXT-23／24；`unit-extract-package` ⑥、`unit-extract-registry`、`unit-extract-entry` |
 | 免費 AI 能力評分：判定類六角色＋工作流類八角色 `wf-*`（十四角色）、`--lang`、`planExtractBench` 可規劃；命令列取抓取 `defineBenchRoles` | 落地；內建題組 `src/bench/cases/*.json` 十四份 | GEN-15／16、EXT-32；`unit-extract-bench`、`api-extract-bench-ai`（十四角色，`WK_LIVE_AI=1` 才執行） |
@@ -87,7 +92,7 @@
 ## 已知缺口與待辦（依序）
 
 1. 免費 AI 能力評分之補跑：評比表 `模型評比.csv` 目前只有出處修訂、出處支持覆核、失撐找支持三角色之列；其餘角色與新免費池之席位待逐角色跑（須額度與使用者同意），結果併表後定席位與題組判準。工作流類八角色之概念名（EXT-35）**尚未以真 AI 實測實效**（2026-11-06 本套件不呼叫 AI）：待以正式席位重跑八角色，若仍有「把應收材料判離題」或「把應判離題者收入」之失分，逐案調整該案概念名（寬窄取捨見 `rulebook_bench.md`）；審計「重複」之嚴重度與起草 `kinds` 之應然已於 EXT-36 與正式判準對齊；餘失分若為 `kinds`／`dispute`／`grounded`，先看謂詞之不成立說明（已分「未提出」與「提出而被拒收」），屬題組應然、正式提示詞與納入閘之字面差或模型能力，與概念名無關。
-2. 留待（記為已知限制，未改）：`standards/holdSettle` 仍取整包 env 且 `sweepStaleHolds → env.stateCache → maintainCores` 隱性耦合、專步排程未表驅動；`renderTwinRedirect` 維持 optional；stateDigest 待審段之不可逆清單缺「拆分」（提示詞變更須 A/B）；ES3 掃描欄位集未含理由類欄、受檢範圍兩處既有差異（`checkCore` 對隔離／失撐之參數整條跳過而 `coreFixOf` 照修；ES1 含已結案而 ES3 不含）；`@ref` 文字欄集（candidates 5／4 欄 vs `REF_FIELDS.texts` 9 欄）；recheck 之 createdAt 字串比較；`scriptBadOf` 四套件各一份與 `buildDeps` 摘要／關聯之同型（跨套件審計）。
+2. 留待（記為已知限制，未改）：`standards/holdSettle` 仍取整包 env 且 `sweepStaleHolds → env.stateCache → maintainCores` 隱性耦合、專步排程未表驅動；`renderTwinRedirect` 維持 optional；stateDigest 待審段之不可逆清單缺「拆分」（提示詞變更須 A/B）；ES3 掃描欄位集未含理由類欄、受檢範圍兩處既有差異（`checkCore` 對隔離／失撐之參數整條跳過而 `coreFixOf` 照修；ES1 含已結案而 ES3 不含）；`@ref` 文字欄集（candidates 5／4 欄 vs `REF_FIELDS.texts` 9 欄）；`scriptBadOf` 四套件各一份與 `buildDeps` 摘要／關聯之同型（跨套件審計）。
 3. 3+3 五棒之差量題型評比（須使用者同意）；四專步與 ES9 新進之開啟（題組以正式席位逐案兩次全過＋同意）。
 4. 舊核心之重建（`regenCore`）、存量處置（`applyCoreStockFix`）皆須使用者同意；先改完驗完才處理舊資料。
 5. 重整時發現之疑似遺留（未改）：JSDoc 既有範例 `selectNotes` 之預期值與實跑不符（已更正註解為實跑輸出：`N1:n3,N2:n1`，程式未動，其選篇次序是否符合設計待本套件主責確認）；`unit-extract-package` 〈範例 g.mjs〉等守門與 `g.mjs` 檔末 `// =>` 須同步。
@@ -97,8 +102,8 @@
 7. 核心回退只能回到 `.prev` 之版本（升版後又有只落帳之寫入即無從回退）：要回任意版須每次升版前另存快照（磁碟成本隨版數增；本輪未做，待裁示）。
 8. 型別碼未涵蓋之拒收類日誌行（終審後守門、終審擋下、裁決無效、未達檢定標準、超限／檢定標準交修訂、不變式剔除）：各須有既有總數可對才能納入（`verdictBlocked`、`stdRejected`、`invariantDropped` 已有總數，可日後各立 By 鍵）；本輪不擴（主控已裁）。
 9. 產出鏈與型別碼皆**未在正式庫實跑**：待使用端升版後連看數輪（`detail` 之 By 鍵、changelog 末筆之 `produced`〔含 `standards-fix`〕、`coreVersionsByProvenance` 之取回）。
-10. 時刻參數（EXT-41）之留項（皆未改）：`reviveClaims` 之自備時鐘 `iso8()` 回 `null`／`undefined` 時，先寫檢核紀錄、到落盤寫 dirty 標記才拋 `TypeError`（可續作；修前即如此）；直接呼叫段內件（`stageExtract`、`runSynonymStep`、`registerHolds`）之自備時鐘不帶時差者，期限拒收前之寫入已落地；讀已存資料之 `Date.parse` 與字面排序（`recheckDue`、`disputeDueOf`、`isReady`、選題之 `lastTriedAt`、`relationContext` 之邊序）對不帶時差之舊值仍依主機時區。
-11. 中斷與接續（EXT-43）之保留：筆記 md 一次讀不到即計入該篇之重送次數（夾具上限 1 次者當次即轉使用者待判）；故障使首次少處理內容者，次輪多一次落盤，`.prev` 只存一步。皆為既定規則所致，逐格列於 `test/tools/faultMatrix` 之 `KEPT`。
+10. 時刻參數（EXT-41）之留項（皆未改）：直接呼叫段內件（`stageExtract`、`runSynonymStep`、`registerHolds`）之自備時鐘不帶時差者，期限拒收前之寫入已落地；讀已存資料以算「相隔幾天」之 `Date.parse`（`recheckDue`、`disputeDueOf`、`isReady`、選題之 `lastTriedAt`）對不帶時差之舊值仍依主機時區。
+11. 中斷與接續（EXT-43）之保留：筆記 md 一次讀不到即計入該篇之重送次數（夾具上限 1 次者當次即轉使用者待判）；故障使首次少處理內容者，次輪多一次落盤，`.prev` 只存一步。皆為既定規則所致，逐格列於 `test/tools/faultMatrix` 之 `KEPT`。另兩項限制：①回退沒有「已完成而待消化」之記號，前次回退已全部完成後再送同一指令，對象為當時之主核心（同名有兩個核心時可能是另一個；README 提醒先 `dryRun` 看 `coreId`）；②出處支持覆核（ES9）逾次缺票而登錄之待判不帶受檢雜湊（`stages/extractChain`），還原中斷後續作時維持未結並寫明，須由使用者處置。
 12. `sgud/exp/experience.md`、`sgud/rule/rulebook.md`、`sgud/rule/rulebook_provenance.md`、本檔皆逾 30KB，待拆檔。
 
 ## 瀏覽器之啟動改經 w-playwright(2026-11-13,主控;排程第 442 項)

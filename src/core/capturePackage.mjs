@@ -22,7 +22,7 @@ export {
     withoutForeignSpans, cnToTw,
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
     sha1, normalizeConcept, noteConceptsOf, noteDocIdOf, noteCreatedMsOf, NOTE_FIELDS, slugify,
-    oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, cutAtChar, isDirectRun, canonOf,
+    oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, cutAtChar, isDirectRun, canonOf, sameValue,
     acquireLock,
     // ── ② 設定合併規則、席位之形狀與席位表、AI 調度層之設定段之 schema(預設取摘要套件之 ai 段)、不認得之鍵之問題、詞彙(抓取共用之鍵;
     //   詞彙表解析之共用件——頭之政策、子集、guide 之合併)──

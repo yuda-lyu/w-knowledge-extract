@@ -8,6 +8,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import { cmp, makeMsg, normalizeConcept, oneline, runChainOverMsgs } from '../core/capturePackage.mjs'
+import { cmpTime } from '../core/readValues.mjs'
 import { rejectStatSplit } from '../core/rejectKinds.mjs'
 import { CORE_STATUS, isMainCore, isPrimaryCore, liveCoresOf } from '../stores/conceptSelection.mjs'
 import { TERMINAL_SET } from '../stores/coreState.mjs'
@@ -186,7 +187,7 @@ export function createSteps(o) {
             .filter((c) => c.status !== CORE_STATUS.merged && Number(c.pendingReview) > 0 && !servedIds.has(c.id) && !env.regenHeld?.hasId(c.id))
             .filter((c) => isPrimaryCore(c, env.cores))
             .map((c) => ({ c, at: ledger.data[coreLedgerKeyOf(c)]?.pendingTriedAt || '' }))
-            .sort((a, b) => cmp(a.at, b.at) || cmp(a.c.id, b.c.id))
+            .sort((a, b) => cmpTime(a.at, b.at) || cmp(a.c.id, b.c.id))
             .slice(0, parallel)
             .map((x) => x.c)
         // ⑤僅重審 pass:本輪未做一般批之概念層主核心,重審項到期者(有立即到期之理由;或湊批之篇數——新判衝突、新關聯之夥伴(ES10)——

@@ -22,6 +22,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import mdTable from 'wsemi/src/mdTable.mjs'
@@ -31,6 +32,7 @@ import { EXTRACT_DOMAIN_MEMBERS, extractFeatureProblems } from '../core/extractS
 import { twinRedirectBodyOf } from '../stores/coreProjection.mjs'
 import { sha1, oneline, kbLabelOf, promptOverridesOf, promptTextOf, promptCtxOf, overridablePrompt, resolveLocale } from '../core/capturePackage.mjs'
 import { lineOf, mdBlockTextOf } from '../core/textSafe.mjs'
+import { strictReader } from '../core/extractOptions.mjs'
 import { supportingSourcesOf, citedNotesOf, DISSOLVED_RETRACT_REASON, TERMINAL_STATUSES, TERMINAL_OPS, TERMINAL_OP_LABELS, DEFAULT_CLAIM_KINDS, DEFAULT_LIMITS, SKIP_REASONS, RECHECK_SKIP_REASONS, RECHECK_SKIP, RETRACT_REASONS, REPORTED_BASIS, withdrawnOf, unsupportedOf, essenceLostOf, excludedSourcesOf } from '../stores/coreState.mjs'
 import { DROP_REASONS, NEW_ITEM_DROP_REASONS, DISPUTE_DROP_REASONS, DOUBT_REASONS, FIXABLE_FIELDS } from '../workflow/verdicts.mjs'
 import { makeEvidence, UNASSESSED } from '../stores/evidence.mjs'
@@ -349,6 +351,21 @@ function rulesOf(v) {
     return v
 }
 
+/** 內建領域預設之可用鍵(打錯者即拋;否則該項覆寫不生效而無提示) */
+const DOMAIN_OPT_KEYS = Object.freeze(['vocab', 'limits', 'prompts', 'locale'])
+
+/**
+ * 長度上限:內建值疊上覆寫(逐鍵;收數字字串)
+ *
+ * @param {Function} rd 輸入 strictReader 之產物
+ * @returns {Object} 回傳生效之長度上限(鍵同 DEFAULT_LIMITS)
+ * @throws {Error} opt.limits 給了而非一般物件、含不認得之鍵、或值非正數時拋出
+ */
+function limitsOf(rd) {
+    const lr = strictReader(OWNER, rd.strict('limits', undefined, isPlainObj, 'an object'), 'opt.limits', Object.keys(DEFAULT_LIMITS))
+    return Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([k, def]) => [k, lr.strictNum(k, def, { use: 'positive' }, 'a positive number')]))
+}
+
 
 /**
  * 建立提煉之內建領域預設
@@ -359,7 +376,7 @@ function rulesOf(v) {
  * @param {Object} [opt.vocab=null] 輸入詞彙表覆寫物件(見 resolveExtractVocab;他段共用之詞彙表先以 pickExtractVocab 取子集)，取其 kbLabel／domain 作為
  *   知識庫稱呼、guide.extract 作為提示詞之領域句、evidenceLevels／evidenceCaps／basisCaps／selfLimitPhrases 作為證據判定、presumedBasis 與
  *   evidenceRule 作為推定、absolutePhrases 作為絕對語氣指標，預設null代表全用內建
- * @param {Object} [opt.limits] 輸入長度上限覆寫(逐鍵)
+ * @param {Object} [opt.limits] 輸入長度上限覆寫(逐鍵;鍵限 DEFAULT_LIMITS 所列,值為正數)
  * @param {Object} [opt.prompts] 輸入提示詞覆寫(鍵與函數形式、回傳之檢查見 EXTRACT_PROMPT_SIGS):各為函數,收原參數＋末參數
  *   ctx { kbLabel, domain, vocab, defaultPrompt(內建函數,參數同原成員) };未給者用內建
  * @param {String|Object} [opt.locale='zh-TW'] 輸入語言設定(語言代碼或抓取套件 resolveLocale 之產物;覆核類提示詞之理由語言句取其稱呼)
@@ -367,7 +384,7 @@ function rulesOf(v) {
  *   函數成員 noteDigest、renderState、toneOf、buildProposePrompt、buildIntegratePrompt、buildAuditPrompt、buildRevisePrompt、buildReviewPrompt、
  *   buildAcceptAppendix、buildConsolidatePrompt、buildEssencePrompt、buildRecheckText、withdrawnRule、buildSupportCheckPrompt、buildSupportRevisePrompt、
  *   buildOrphanCheckPrompt、buildDisputeCheckPrompt、buildSynonymProposePrompt、buildSynonymCheckPrompt、renderTwinRedirect(各成員之必填條件見 EXTRACT_DOMAIN_MEMBERS)
- * @throws {Error} opt.vocab 不合規格(見 resolveExtractVocab)、opt.prompts 不合規格(非物件、不認得之鍵、值非函數)、或 opt.prompts.rules 之回傳
+ * @throws {Error} opt 給了而非一般物件或含不認得之鍵、opt.limits 不合(非一般物件、不認得之鍵、值非正數)、opt.vocab 不合規格(見 resolveExtractVocab)、opt.prompts 不合規格(非物件、不認得之鍵、值非函數)、或 opt.prompts.rules 之回傳
  *   不合規則陣列時拋出;覆寫之提示詞函數於呼叫時回傳不合者亦拋(見 EXTRACT_PROMPT_SIGS)
  * @example
  * const d = createExtractDomain({})
@@ -379,18 +396,15 @@ function rulesOf(v) {
  * // => true
  */
 export function createExtractDomain(opt = {}) {
-
-    //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader(OWNER, opt, 'opt', DOMAIN_OPT_KEYS)
+    opt = opt ?? {}
 
     const vocab = resolveExtractVocab(opt.vocab)
     const custom = promptOverridesOf(opt.prompts, EXTRACT_PROMPT_SIGS, OWNER)
     const kb = kbLabelOf(vocab)
     const L = resolveLocale(opt.locale, `${OWNER} 之 opt.locale`).label // 輸出語言之稱呼(預設「繁體中文」,提示詞逐字不變)
     const g = vocab.guide.extract // 提示詞之領域句(安裝方可經 vocab.guide.extract 逐欄覆寫;輸出格式留在本檔)
-    const limits = { ...DEFAULT_LIMITS, ...(isobj(opt.limits) ? opt.limits : {}) }
+    const limits = limitsOf(rd)
     const claimKinds = [...DEFAULT_CLAIM_KINDS]
     /** 覆寫函數之末參數(抓取套件之 promptCtxOf;defaultPrompt＝該成員之內建函數) */
     const ctxOf = (defaultPrompt) => promptCtxOf(vocab, kb, defaultPrompt)

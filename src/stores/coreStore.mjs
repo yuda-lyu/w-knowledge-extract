@@ -8,7 +8,8 @@
 //   不各自判 status——recovered(由上一版讀出而尚未修復)可讀不可寫,寫入消費者拒並指引跑提煉段之維護(隔離、落盤修復)。
 // 【寫入次序:正本先、.prev 後】正本寫入失敗者磁碟內容不變;正本已寫即已提交,其後 .prev 寫入失敗者只告警(opt.log)而不算失敗——
 //   先寫 .prev 者,正本改名失敗時兩份皆為現版,唯一之舊版即失。依賴處與各自之行為見 sgud/rule/rulebook_provenance.md。
-// 【讀不到不等於沒有】正本缺或壞而 .prev 暫時讀不到者為 error(下輪再讀),不當成沒有上一版。
+// 【讀不到不等於沒有】正本缺或壞而 .prev 暫時讀不到者為 error(下輪再讀),不當成沒有上一版。封存、留副本、手改偵測之前先判檔之有無者亦同
+//   (core/entryExists):判不出即拋,不當成沒有而略過——略過者正本或 .prev 仍在原位卻回報已封存,或手改之 md 未留副本即被覆寫。
 // 【CAS】管線載入狀態後、寫回之前,若維運工具(regenCore 封存、安裝方之實驗台)動了同一檔,後寫者會蓋掉對方;
 //   寫前重讀磁碟上之寫入序號(rev),與載入時不同即中止——不需改維運工具之呼叫介面,亦涵蓋「鎖被停用之第二實例」。
 //   比 rev 不比 version:只落帳(略過、逾限標已用)之寫入不升知識版本,比 version 會看不見。
@@ -19,7 +20,9 @@ import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
 import { oneline, sha1, writeFileAtomic } from '../core/capturePackage.mjs'
+import { entryExists } from '../core/entryExists.mjs'
 import { lineLogOf, wellFormedOf } from '../core/textSafe.mjs'
+import { uniquePathOf } from '../core/uniquePath.mjs'
 import { normalizeState, FOREIGN_STATE_CODE } from './coreState.mjs'
 
 /** 封存之標記(檔名後綴 .<標記>-<時刻>):壞檔隔離 corrupt、打掉重練 regen、分身併入 merged、回退(被回退之版本之副本)rollback */
@@ -33,13 +36,14 @@ export const ARCHIVE_TAGS = Object.freeze({ corrupt: 'corrupt', regen: 'regen', 
  * @param {String} coreId 輸入核心 id
  * @param {String} tag 輸入封存標記(ARCHIVE_TAGS 之值)
  * @returns {Boolean} 回傳是否有
+ * @throws {Error} 封存目錄讀不到時拋出
  * @example
  * console.log(hasCoreArchive({ state: 'no/such/dir' }, 'c-1', 'regen'))
  * // => false
  */
 export function hasCoreArchive(dirs, coreId, tag) {
     const dir = coreAuxDirs(dirs).archive
-    if (!fs.existsSync(dir)) return false
+    if (!entryExists(dir, '封存目錄')) return false
     const heads = [`${coreId}.state.json.${tag}-`, `${coreId}.state.prev.json.${tag}-`]
     return fs.readdirSync(dir).some((f) => heads.some((h) => f.startsWith(h)))
 }
@@ -160,7 +164,8 @@ export function createCoreStore(opt) {
         }
         let raw
         try {
-            raw = JSON.parse(text)
+            // 檔首之 BOM(以記事本等另存者)不是毀損:解析前去除一個;text 仍為磁碟上之原文
+            raw = JSON.parse(text.replace(/^\u{FEFF}/u, ''))
         }
         catch (e) {
             return { status: 'corrupt', error: `JSON 解析失敗：${e.message}` }
@@ -267,12 +272,7 @@ export function createCoreStore(opt) {
      * @returns {String} 回傳封存路徑
      */
     function archivePathOf(name, tag, stamp) {
-        const base = path.join(archiveDir, `${name}.${tag}-${stamp}`)
-        if (!fs.existsSync(base)) return base
-        for (let n = 1; n < 1000; n++) {
-            if (!fs.existsSync(`${base}-${n}`)) return `${base}-${n}`
-        }
-        throw new Error(`封存檔撞名逾 1000 份：${base}`)
+        return uniquePathOf(path.join(archiveDir, `${name}.${tag}-${stamp}`))
     }
 
     /**
@@ -283,17 +283,20 @@ export function createCoreStore(opt) {
      * @param {String} tag 輸入標籤
      * @param {String} stamp 輸入時間戳(檔名用)
      * @returns {String} 回傳主檔改名後之路徑；主檔不存在回''
+     * @throws {Error} 主檔或 .prev 之有無讀不到時拋出(兩者皆未移動)
      */
     function archiveAs(coreId, tag, stamp) {
         const file = fileOf(coreId)
+        const prev = prevOf(coreId)
+        const hasFile = entryExists(file, '狀態檔')
+        const hasPrev = tag !== ARCHIVE_TAGS.corrupt && entryExists(prev, '狀態檔之上一版')
         let to = ''
-        if (fs.existsSync(file)) {
+        if (hasFile) {
             to = archivePathOf(path.basename(file), tag, stamp)
             fs.mkdirSync(archiveDir, { recursive: true })
             fs.renameSync(file, to)
         }
-        const prev = prevOf(coreId)
-        if (tag !== ARCHIVE_TAGS.corrupt && fs.existsSync(prev)) {
+        if (hasPrev) {
             fs.mkdirSync(archiveDir, { recursive: true })
             fs.renameSync(prev, archivePathOf(path.basename(prev), tag, stamp))
         }
@@ -307,10 +310,11 @@ export function createCoreStore(opt) {
      * @param {String} tag 輸入標籤(ARCHIVE_TAGS 之值)
      * @param {String} stamp 輸入時間戳(檔名用)
      * @returns {String} 回傳副本路徑;主檔不存在回 ''
+     * @throws {Error} 主檔之有無讀不到時拋出(當成沒有者,被取代之版本不留副本)
      */
     function snapshot(coreId, tag, stamp) {
         const file = fileOf(coreId)
-        if (!fs.existsSync(file)) return ''
+        if (!entryExists(file, '狀態檔')) return ''
         const to = archivePathOf(path.basename(file), tag, stamp)
         fs.mkdirSync(archiveDir, { recursive: true })
         fs.copyFileSync(file, to)
@@ -321,19 +325,23 @@ export function createCoreStore(opt) {
      * 覆寫 md 前之手改偵測:現存 md 之雜湊不在「最近兩次渲染」之中 → 先另存副本(於 manualDir,副檔名 .txt,不讓筆記工具當成另一篇核心)
      *
      * 比對兩次:狀態先寫、md 後寫——md 寫前中斷時,磁碟上仍是上一次渲染;無雜湊(新核心首次渲染)不比對。
+     * 副本撞名加序號(<核心 id>.<時戳>-1.manual.txt):同一時戳之第二次手改不覆寫第一次之副本;內容相同之副本已在者沿用(中斷後以同一時戳重跑,
+     *   不另存一份)。
      *
      * @param {String} mdFile 輸入核心 md 路徑
      * @param {Array} hashes 輸入最近之渲染雜湊(狀態之 renderHashes；空陣列代表無從比對,不動作)
      * @param {String} stamp 輸入時間戳(檔名用)
      * @param {String} manualDir 輸入副本目錄
-     * @returns {String} 回傳另存之路徑；未另存回''
+     * @returns {String} 回傳另存(或沿用)之副本路徑；不須另存回''
+     * @throws {Error} md 之有無或內容讀不到時拋出(當成沒有者,手改之內容未留副本即被覆寫)
      */
     function guardManualEdit(mdFile, hashes, stamp, manualDir) {
         const known = (Array.isArray(hashes) ? hashes : [hashes]).filter(Boolean)
-        if (!known.length || !fs.existsSync(mdFile)) return ''
-        const text = fs.readFileSync(mdFile, 'utf8')
-        if (known.includes(mdHashOf(text))) return ''
-        const to = path.join(manualDir || path.dirname(mdFile), `${path.basename(mdFile).replace(/\.md$/i, '')}.${stamp}.manual.txt`)
+        if (!known.length || !entryExists(mdFile, '核心 md')) return ''
+        const bytes = fs.readFileSync(mdFile)
+        if (known.includes(mdHashOf(bytes.toString('utf8')))) return ''
+        const to = uniquePathOf(path.join(manualDir || path.dirname(mdFile), `${path.basename(mdFile).replace(/\.md$/i, '')}.${stamp}`), '.manual.txt', (f) => fs.readFileSync(f).equals(bytes))
+        if (entryExists(to, '手改之副本')) return to
         fs.mkdirSync(path.dirname(to), { recursive: true })
         fs.copyFileSync(mdFile, to)
         return to

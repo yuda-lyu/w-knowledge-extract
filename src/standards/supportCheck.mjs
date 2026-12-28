@@ -25,6 +25,7 @@ import { codeMapOf, noteOfCode, notesOfCodes, parseSide, opSidesOf, findItem, li
 import { replyObjectOf } from './parse.mjs'
 import { VERDICT_MIN_REASON, NO_MATERIAL_TEXT, verdictFieldsOf, votesByIndexOf, panelCallOf, runPanelPages } from './panelVotes.mjs'
 import { textValueOf as str, textListOf as strs, uniq } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 
 /** 標準識別(v2:判準依證據性質——推論類須寫明前提;版本變 → 存量檢核紀錄作廢重核) */
 export const ES9 = Object.freeze({ std: 'ES9', v: 2 })
@@ -253,7 +254,7 @@ export function supportCheckCallOf(call) {
  *
  * @param {Array} items 輸入受檢項
  * @param {Function} sizeOf 輸入 (筆記 id)=>字數
- * @param {Integer} cap 輸入每頁上限
+ * @param {Integer} [cap=SUPPORT_PAGE_CHARS] 輸入每頁上限(字數);未給或非正整數用預設(不變成不分頁)
  * @returns {Array} 回傳頁陣列
  * @example
  * const items = [{ key: 'a', notes: ['n1'] }, { key: 'b', notes: ['n2'] }, { key: 'c', notes: ['n3'] }]
@@ -261,13 +262,14 @@ export function supportCheckCallOf(call) {
  * // => [ [ 'a', 'b' ], [ 'c' ] ]
  */
 export function packSupportPages(items, sizeOf, cap) {
+    const limit = intOr(cap, SUPPORT_PAGE_CHARS)
     const pages = []
     let cur = []
     let seen = new Set()
     let size = 0
     for (const it of isarr(items) ? items : []) {
         const add = it.notes.filter((n) => !seen.has(n)).reduce((a, n) => a + (Number(sizeOf(n)) || 0), 0)
-        if (cur.length && size + add > cap) {
+        if (cur.length && size + add > limit) {
             pages.push(cur)
             cur = []
             seen = new Set()
@@ -304,7 +306,7 @@ export async function runSupportCheck(o) {
     const contentOf = isfun(o.contentOf) ? o.contentOf : () => null
     const titleOf = isfun(o.titleOf) ? o.titleOf : (nid) => nid
     const seats = isobj(o.seats) ? o.seats : {}
-    const pages = packSupportPages(items, (nid) => String(contentOf(nid) ?? '').length, Number(o.pageChars) > 0 ? Number(o.pageChars) : SUPPORT_PAGE_CHARS)
+    const pages = packSupportPages(items, (nid) => String(contentOf(nid) ?? '').length, o.pageChars)
     return runPanelPages({
         pages,
         runPage: async (page, track) => {

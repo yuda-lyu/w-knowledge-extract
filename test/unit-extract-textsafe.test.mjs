@@ -560,7 +560,7 @@ describe('unit-extract-textsafe', function() {
         })
 
         it('筆記節錄與內容鍵取自同一份欄位:節錄相同者鍵亦相同、節錄不同者鍵亦不同;一般值之鍵不因壓行而變', () => {
-            const { noteDigest } = createExtractDomain({ kb: '甲庫' })
+            const { noteDigest } = createExtractDomain({ vocab: { kbLabel: '甲庫' } })
             const md = { front: { published: '2026-10-01' }, body: '## 摘要\n\n甲文\n' }
             const of = (note, m = md) => noteDigest({ title: '題', sourceName: '源', samplePeriod: '2026 上半年', caveats: ['樣本少'], ...note }, m)
             const base = of({})
@@ -600,7 +600,9 @@ describe('unit-extract-textsafe', function() {
 
         it('applyCoreStockFix:修不了之說明含半個字元者,登錄待判之前補正(集合不收)', async () => {
             const holds = memStore([])
-            const r = await applyCoreStockFix({ stores: { holds, cores: memStore([]) }, dirs: dirsOf('stock') }, { unfixable: [{ id: 'k1#C1', std: 'ES3', detail: '轉不了\ud83d' }] }, { at: AT })
+            const dirs = dirsOf('stock')
+            coreStoreOf(dirs).save('k1', richCoreState((s) => Object.assign(s.claims[0], { text: '软件' })))
+            const r = await applyCoreStockFix({ stores: { holds, cores: memStore([]) }, dirs }, { unfixable: [{ id: 'k1#C1', std: 'ES3', detail: '轉不了\ud83d' }] }, { at: AT })
             assert.deepEqual([r.held.length, r.errors], [1, []])
             assert.equal((await holds.get(r.held[0].key)).reason, '存量修不了（ES3）：〔C1〕轉不了\u{FFFD}')
         })
@@ -609,7 +611,7 @@ describe('unit-extract-textsafe', function() {
     describe('④站點全集', () => {
         /** 逐一核過之筆數(規則帳本 EXT-42 同數):增減站點者核過後連同帳本改數 */
         const COUNTS = {
-            log: [logSites, { all: 158, own: 100, given: 58 }],
+            log: [logSites, { all: 159, own: 101, given: 58 }],
             cut: [cutSites, { all: 138, array: 101, code: 32, compare: 3, point: 2 }],
             interp: [interpSites, { all: 563, program: 395, line: 158, key: 3, json: 2, block: 5 }],
             item: [itemSites, { all: 23, label: 22, escape: 1 }],

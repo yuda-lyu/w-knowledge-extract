@@ -12,6 +12,7 @@
 //   ⑤新增之操作須對應某條審計意見(補遺漏),並過同一套操作守門(數字紮根、可見性);
 //   ⑥終審之剔除同②;其餘裁決交 workflow/verdicts 之 applyVerdicts。
 
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { FIXABLE_FIELDS, DISPUTE_DROP_REASONS, DOUBT_REASONS } from './verdicts.mjs'
 import { opLengthProblem } from '../stores/coreDelta.mjs'
 import { DISPUTE_OPS } from '../stores/coreState.mjs'
@@ -20,6 +21,7 @@ import { opClass } from '../standards/opGuards.mjs'
 import { STD_ISSUE_TYPE } from '../standards/opStandards.mjs'
 import { refsOf } from './candidates.mjs'
 import { cutAtChar, textValueOf as str, jsonClone as clone } from '../core/capturePackage.mjs'
+import { intOr } from '../core/readValues.mjs'
 import { withoutProgramKeys } from '../core/textSafe.mjs'
 
 /** revise 操作之新內容在其 fields 之內;修訂員常直接寫 {"fields":{"text":…}}(不認則對 revise 之 edit 全數因「無可改之欄位」被擋) */
@@ -34,7 +36,7 @@ const REVISE_INNER = new Set(['text', 'conditions', 'pros', 'cons', 'period', 'c
  * // => { ref: 'r0', kind: 'rule', text: '甲', sources: [ 'N1' ], op: 'add' } { text: '乙' }
  */
 export function inferOp(o) {
-    if (!o || typeof o !== 'object' || str(o.op)) return o
+    if (!isPlainObj(o) || str(o.op)) return o
     if (str(o.kind) && str(o.text)) return { ...o, op: 'add' }
     if (str(o.name) && o.value !== undefined) return { ...o, op: 'param_add' }
     if (str(o.question) && Array.isArray(o.sides)) return { ...o, op: 'dispute_add' }
@@ -94,7 +96,7 @@ export const issueOnOp = (x, op) => !!x.ref && (x.ref === op._oid || x.ref === s
  * // ]
  */
 export function normalizeIssues(issues) {
-    return (Array.isArray(issues) ? issues : []).filter((x) => x && typeof x === 'object').map((x, k) => ({
+    return (Array.isArray(issues) ? issues : []).filter((x) => isPlainObj(x)).map((x, k) => ({
         k,
         ref: str(x.ref || x.target || x.where),
         severity: str(x.severity),
@@ -211,12 +213,12 @@ export function applyPatch(ops, patch, ctx = {}) {
             log.push({ act: 'edit', ref, ok: false, why: '找不到操作', kind: 'op-not-found' }); continue
         }
         const allow = FIXABLE_FIELDS[op.op] || []
-        let fields = e?.fields && typeof e.fields === 'object' ? { ...e.fields } : {}
+        let fields = isPlainObj(e?.fields) ? { ...e.fields } : {}
         if (op.op === 'revise') {
             const inner = Object.fromEntries(Object.entries(fields).filter(([k]) => REVISE_INNER.has(k)))
             if (Object.keys(inner).length) {
                 for (const k of Object.keys(inner)) delete fields[k]
-                fields.fields = { ...(fields.fields && typeof fields.fields === 'object' ? fields.fields : {}), ...inner }
+                fields.fields = { ...(isPlainObj(fields.fields) ? fields.fields : {}), ...inner }
             }
         }
         if (op.op === 'param_add' && fields.note !== undefined && fields.conditions === undefined) {
@@ -236,11 +238,11 @@ export function applyPatch(ops, patch, ctx = {}) {
                 bad = `改寫 ${k} 未保有原文過半（包含率須 ≥0.5）`
                 break
             }
-            if (k === 'fields' && after && typeof after === 'object' && str(after.text) && str(op.fields?.text) && containment(str(op.fields.text), str(after.text)) < 0.5) {
+            if (k === 'fields' && isPlainObj(after) && str(after.text) && str(op.fields?.text) && containment(str(op.fields.text), str(after.text)) < 0.5) {
                 bad = '改寫 fields.text 未保有原文過半（包含率須 ≥0.5）'
                 break
             }
-            if (k === 'fields') next.fields = { ...(op.fields || {}), ...(typeof after === 'object' ? after : {}) }
+            if (k === 'fields') next.fields = { ...(op.fields || {}), ...(isPlainObj(after) ? after : {}) }
             else next[k] = after
         }
         if (bad) {
@@ -270,7 +272,7 @@ export function applyPatch(ops, patch, ctx = {}) {
     }
     let n = 0
     for (const a of Array.isArray(patch?.adds) ? patch.adds : []) {
-        let op = withoutProgramKeys(a?.op && typeof a.op === 'object' ? clone(a.op) : (a && typeof a === 'object' ? clone(a) : null))
+        let op = withoutProgramKeys(isPlainObj(a?.op) ? clone(a.op) : (isPlainObj(a) ? clone(a) : null))
         if (op && op.issue !== undefined) delete op.issue
         op = inferOp(op)
         const issueRef = str(a?.issue)
@@ -323,11 +325,12 @@ export function gateVerdicts(ops, verdicts, ctx = {}) {
     const blocked = []
     const rejected = []
     for (const v of Array.isArray(verdicts) ? verdicts : []) {
-        if (!v || typeof v !== 'object') {
+        if (!isPlainObj(v)) {
             rejected.push({ i: v, reason: `裁決非物件（${JSON.stringify(v)}）` })
             continue
         }
-        let i = Number.isInteger(v.i) ? v.i : ops.findIndex((o) => o._oid === str(v.ref))
+        // 編號收數字字串(模型常寫成 "0");不是整數者以 ref 定位
+        const i = intOr(v.i, null, -Infinity) ?? ops.findIndex((o) => o._oid === str(v.ref))
         if (!(i >= 0 && i < ops.length)) {
             rejected.push({ i: v.i ?? v.ref, reason: `裁決定位不到操作（i=${JSON.stringify(v.i)}、ref=${JSON.stringify(v.ref)}；操作 0～${ops.length - 1}）` })
             continue

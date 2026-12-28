@@ -12,7 +12,7 @@
 //   手改偵測、cores 記錄;本質不自動改回,由本質專步重寫;狀態檔不可寫〔壞檔、遺失、尚未修復、非本格式〕者不寫,交提煉段之維護處置)
 //   → 結案其主張物件(claim)之未結待判(ES9、ES8;處置方式記裁示)。所需之材料(筆記、各主張之未結待判)皆於寫入前讀入。
 //   可續作:主張已 active 而檢核紀錄之席位為 user(前次於狀態寫入後、結案前中斷)者不重寫狀態,只補未完成之投影(dirty 標記在者)與結案待判——
-//   只結該次裁示時已在者(登錄時刻不晚於裁示紀錄,ES9 者另須受檢雜湊相同);其後才登錄者是對其後之內容所判,維持未結並於 errors 列其件數;
+//   只結該次裁示時已在者(登錄時刻不晚於裁示紀錄,ES9 者另須受檢雜湊相同);其後才登錄者是對其後之內容所判,維持未結並於 errors 列其件數(時刻無法比較者同樣維持未結,另列一句);
 //   ④沿革:主張之沿革記 revive(說明＝裁示)、changelog 記 mode revive(reviveItems);
 //   ⑤by、ruling 必填(使用者裁示須可追溯;同待判豁免之規則);需 holds 與 checks 集合(裁示須落帳,否則下一輪存量覆核可再撤回);
 //   ⑥給 opt.lockFile 時取執行鎖(與管線同一把;管線持鎖中即拒絕),避免與提煉段同時動同一核心。
@@ -21,7 +21,7 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { normalizeConcept, resolveClockCfg, STATUS, strictTextOf as str, jsonClone as clone, holdKey, resolveHold, noteDocIdOf } from '../core/capturePackage.mjs'
+import { normalizeConcept, resolveClockCfg, STATUS, strictTextOf as str, jsonClone as clone, holdKey, msOfTimeTZ, msOfTimeTZParam, resolveHold, noteDocIdOf } from '../core/capturePackage.mjs'
 import { strictReader, strListOf } from '../core/extractOptions.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
@@ -76,7 +76,7 @@ function coreOfArg(cores, arg) {
  *   revived:Array(主張 id), resumed:Array(前次中斷而只結案待判者), holdsResolved:Array(登錄鍵), checks:Array(檢核紀錄鍵), errors:Array({ id, why };續作而有裁示後才登錄之待判者亦列) };
  *   執行鎖釋放失敗者 errors 末項寫明({ id:'', why };ok 不變);本體拋錯而釋放亦失敗者拋新錯誤(訊息＝原錯誤之訊息加該說明,cause 為原錯誤,原有之 code 帶出)
  * @throws {Error} deps 缺必要之集合、dirs 或 domain,opt 缺 core／ids／by／ruling、含不認得之鍵、ids 之元素非非空字串、lockFile／staleMs 給了而無效(皆先於任何讀寫)、
- *   opt.stamp 非 14 碼字串時拋出;寫入違反不變式或 CAS 衝突時拋出(未落盤;裁示紀錄已寫,待判不動——重跑即續作)
+ *   opt.stamp 非 14 碼字串、自備時鐘之 iso8() 非帶時差之時刻字串時拋出(任何寫入前);寫入違反不變式或 CAS 衝突時拋出(未落盤;裁示紀錄已寫,待判不動——重跑即續作)
  * @example
  * need test in nodejs.
  *
@@ -113,6 +113,8 @@ export async function reviveClaims(deps, opt = {}) {
             // 時鐘:落盤所讀之 iso8／stamp8 皆有者原樣採用;未給依預設時區建立(給了而不合者由 resolveClockCfg 拋)
             const clock = isfun(deps.clock?.iso8) && isfun(deps.clock?.stamp8) ? deps.clock : resolveClockCfg(deps.clock)
             const at = clock.iso8()
+            // 寫入時刻須帶時差(產出鏈把 null、undefined 視為未給而取現在,原值則寫入沿革與結案)
+            msOfTimeTZParam(at, 'deps.clock.iso8()', { required: true })
             // 產出鏈(不呼叫 AI 之確定性寫入;stage standards-fix):任何寫入前先組(stamp 不合即拋)
             const produced = standardsFixProducedOf({ stamp: opt.stamp ?? null, at })
             const rec = coreOfArg(await stores.cores.select(), opt.core)
@@ -140,7 +142,7 @@ export async function reviveClaims(deps, opt = {}) {
                     const rec9 = await stores.checks.get(checkKey(CLAIM_OBJECT, itemOidOf(rec.id, id)))
                     if (c.status === 'active' && rec9?.results?.[ES9.std]?.seats === 'user') {
                         resume.push(id)
-                        ruledOf.set(id, { at: Date.parse(rec9.results[ES9.std].at), hash: rec9.hash })
+                        ruledOf.set(id, { at: msOfTimeTZ(rec9.results[ES9.std].at), hash: rec9.hash })
                         resumeReason.set(id, str(rec9.results[ES9.std].reason).match(/撤回理由 (\S+?)）/)?.[1] || '（前次）')
                     }
                     else out.errors.push({ id, why: `非撤回之主張（狀態 ${c.status}）` })
@@ -159,9 +161,18 @@ export async function reviveClaims(deps, opt = {}) {
                 const hs = await Promise.all([ES9.std, ES8.std].map((std) => stores.holds.get(holdKey(CLAIM_OBJECT, itemOidOf(rec.id, id), std))))
                 const open = hs.filter((h) => h?.status === 'open')
                 const ruled = ruledOf.get(id)
-                const mine = open.filter((h) => !ruled || (Date.parse(h.at) <= ruled.at && (h.std !== ES9.std || !str(h.ctx?.hash) || h.ctx.hash === ruled.hash)))
+                // 該次裁示是否及於此登錄:時刻無法判讀者(登錄或裁示紀錄)分不出先後,ES9 而任一方缺受檢雜湊者分不出是否為同一內容(null);同樣維持未結,但不說成其後之登錄
+                const reachOf = (h) => {
+                    const gap = msOfTimeTZ(h.at) - ruled.at
+                    if (Number.isNaN(gap)) return null
+                    if (gap > 0 || h.std !== ES9.std) return gap <= 0
+                    return str(h.ctx?.hash) && str(ruled.hash) ? h.ctx.hash === ruled.hash : null
+                }
+                const mine = open.filter((h) => !ruled || reachOf(h) === true)
                 openOf.set(id, mine.map((h) => h.id))
-                const later = open.length - mine.length
+                const unread = ruled ? open.filter((h) => reachOf(h) === null).length : 0
+                const later = open.length - mine.length - unread
+                if (unread) out.errors.push({ id, why: `另有 ${unread} 則待判之登錄時刻或受檢雜湊無法與該次裁示比較，維持未結（須重新裁示或由管線重判）` })
                 if (later) out.errors.push({ id, why: `該次還原之後另有 ${later} 則待判登錄，非該次裁示所及，維持未結（須重新裁示或由管線重判）` })
             }
             const closeHolds = async (id, reason) => {

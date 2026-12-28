@@ -8,6 +8,7 @@
 
 import JSON5 from 'json5'
 import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { pickKeyedJson } from '../core/capturePackage.mjs'
 import { withoutProgramKeys } from '../core/textSafe.mjs'
 
@@ -135,7 +136,7 @@ export function normalizeDelta(j) {
     const skipped = Array.isArray(d.skipped) ? d.skipped : []
     let dropped = 0
     for (const o of Array.isArray(d.ops) ? d.ops : []) {
-        if (!o || typeof o !== 'object') {
+        if (!isPlainObj(o)) {
             dropped++
             continue
         }
