@@ -11,7 +11,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { memStore } from './tools/captureForTest.mjs'
-import { extractDirsOf, noteRow } from './tools/extractKit.mjs'
+import { appendConflictEvent } from './tools/relateForTest.mjs'
+import { draftAll, extractDirsOf, mkEnvIn, noteRow, runStage, scriptAi } from './tools/extractKit.mjs'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
 import { createRelateDomain } from '../src/core/relatePackage.mjs'
 import {
@@ -197,6 +198,63 @@ describe('unit-extract-files', function() {
         assert.notEqual(newCoreIdOf(t, [], third).id, c.id, '只有核心 md → 占用')
     })
 
+    it('新核心之 id:狀態檔(或主檔不可用時之上一版)一時讀不到者即拋,不當成無此檔而配到同一 id;排除後配出之 id 同未中斷者', () => {
+        const t = { concept: '丙', scope: 'concept', key: '丙' }
+        const dirs = { core: `${TMP}/id4/core`, state: `${TMP}/id4/state` }
+        fs.mkdirSync(dirs.core, { recursive: true })
+        const { id } = newCoreIdOf(t, [], dirs)
+        const file = coreStoreOf(dirs).fileOf(id)
+        const prev = coreStoreOf(dirs).prevOf(id)
+        fs.writeFileSync(file, JSON.stringify({ ...emptyState({ coreId: id, concept: '丙' }), version: 1 }))
+        const next = newCoreIdOf(t, [], dirs).id
+        assert.notEqual(next, id, '前提:已占用')
+        const real = fs.readFileSync
+        const failing = (target, code) => {
+            fs.readFileSync = (f, ...args) => {
+                if (typeof f === 'string' && path.resolve(f) === path.resolve(target)) throw Object.assign(new Error(`${code}: 注入之故障`), { code })
+                return real(f, ...args)
+            }
+            try {
+                return newCoreIdOf(t, [], dirs)
+            }
+            finally {
+                fs.readFileSync = real
+            }
+        }
+        for (const code of ['EACCES', 'EBUSY', 'EPERM', 'EIO']) assert.throws(() => failing(file, code), new RegExp(`${id}.*讀不到.*${code}`), code)
+        fs.mkdirSync(path.dirname(prev), { recursive: true })
+        fs.writeFileSync(prev, real(file))
+        fs.writeFileSync(file, '{壞檔')
+        assert.throws(() => failing(prev, 'EBUSY'), new RegExp(`${id}.*讀不到.*EBUSY`), '主檔毀損而上一版讀不到')
+        assert.equal(newCoreIdOf(t, [], dirs).id, next)
+    })
+
+    it('新核心配號時讀不到既有之狀態檔(提煉段):只該核心計失敗、留待下輪,其餘核心照做;不另配 id、不寫任何檔', async () => {
+        const mk = mkEnvIn(`${TMP}/id5`)
+        const env = mk(['甲學', '乙學'].flatMap((c, k) => [1, 2, 3].map((n) => ({ id: `q${k}${n}`, concepts: [c] }))))
+        const { id } = newCoreIdOf({ concept: '甲學', scope: 'concept', key: '甲學' }, [], env.dirs)
+        const file = path.join(env.dirs.coreState, `${id}.state.json`)
+        fs.writeFileSync(file, JSON.stringify({ ...emptyState({ coreId: id, concept: '甲學' }), version: 1 }))
+        const was = fs.readFileSync(file, 'utf8')
+        const real = fs.readFileSync
+        fs.readFileSync = (f, ...args) => {
+            if (typeof f === 'string' && path.resolve(f) === path.resolve(file)) throw Object.assign(new Error('EBUSY: 注入之故障'), { code: 'EBUSY' })
+            return real(f, ...args)
+        }
+        let r = null
+        try {
+            r = await runStage(env, scriptAi({ draft: draftAll }))
+        }
+        finally {
+            fs.readFileSync = real
+        }
+        assert.deepEqual((await env.stores.cores.select({})).map((c) => c.concept), ['乙學'], '讀不到者不成核心;他核心照做')
+        assert.equal(fs.readFileSync(file, 'utf8'), was, '既有之狀態檔未動')
+        assert.equal(fs.readdirSync(env.dirs.core).filter((f) => f.startsWith('甲學')).length, 1, '未以另一 id 寫出甲學之檔')
+        assert.ok(r.report.detail.failed >= 1, '計入失敗')
+        assert.ok(r.log.lines.some((l) => l.includes('甲學') && /讀不到.*EBUSY/.test(l)), '日誌載原因')
+    })
+
     it('重審預覽:需關聯 domain(衝突型)——缺即拋;壞檔可自上一版還原者照列其重審項(與提煉段同一組目錄)', async () => {
         const dirs = extractDirsOf(`${TMP}/pv1`)
         for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true })
@@ -215,6 +273,28 @@ describe('unit-extract-files', function() {
         await assert.rejects(() => previewRecheck(deps), /previewRecheck 需要 deps\.relateDomain/)
         const rows = await previewRecheck({ ...deps, relateDomain })
         assert.deepEqual(rows.map((r) => [r.id, r.conflicts]), [['k1', 1]])
+    })
+
+    it('重審預覽:核心記錄未載 scope 者視同概念核心照列、類別核心不列;有撤銷事件而邊仍為衝突者不計入已撤', async () => {
+        // 規則:previewRecheck 只列概念核心(scope 缺者以 concept 計);conflictGoneOf JSDoc「當下邊庫中它已非衝突」才成重審項
+        const dirs = extractDirsOf(`${TMP}/pv2`)
+        for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true })
+        const relateDomain = createRelateDomain({})
+        const store = coreStoreOf(dirs)
+        const claims = [{ id: 'C1', kind: 'rule', text: '規則一', sources: ['n1'], status: 'active' }, { id: 'C2', kind: 'rule', text: '規則二', sources: ['n2'], status: 'active' }]
+        const disputes = [{ id: 'D1', topic: '爭議', status: 'open', sides: [{ position: '一', claims: ['C1'], sources: ['n1'] }, { position: '二', claims: ['C2'], sources: ['n2'] }] }]
+        for (const [id, concept] of [['k1', '甲'], ['k2', '乙']]) {
+            store.save(id, { ...emptyState({ coreId: id, concept }), version: 1, claims, disputes, consumed: ['n1', 'n2'], seenConflicts: ['e1', 'e9'] }, { expectRev: null })
+        }
+        // 兩邊皆有撤銷事件;e1 仍在邊庫且仍為衝突型,只有 e9 真的撤了
+        for (const edgeId of ['e1', 'e9']) appendConflictEvent(dirs.state, { edgeId, from: 'n1', to: 'n2', kind: 'retire', oldType: relateDomain.conflictType, reason: '重評', note: 'n1', at: '2026-10-05T10:00:00+08:00' })
+        const stores = {
+            notes: memStore([noteRow(dirs, { id: 'n1', createdAt: '2026-10-01' }), noteRow(dirs, { id: 'n2', createdAt: '2026-10-02' })]),
+            cores: memStore([{ id: 'k1', concept: '甲', status: 'active', version: 1 }, { id: 'k2', concept: '乙', scope: 'category', status: 'active', version: 1 }]),
+            relations: memStore([{ id: 'e1', from: 'n1', to: 'n2', type: relateDomain.conflictType }]),
+        }
+        const rows = await previewRecheck({ stores, dirs, domain: createExtractDomain({}), relateDomain })
+        assert.deepEqual(rows, [{ id: 'k1', concept: '甲', changed: [], conflicts: 0, conflictGone: 1, relationChanged: 0, partners: 0 }])
     })
 
     it('重設基準之名單:逐 id 記指示者與時刻(預設 api)、合併既有名單;取消與已處置只移除所列 id(空即刪檔);讀名單去重,檔不在回空;壞檔回空並回報——純讀不改檔、維護段給 stamp 即隔離、寫入前先隔離不覆蓋', () => {

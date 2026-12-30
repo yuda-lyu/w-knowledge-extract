@@ -43,7 +43,7 @@ const CLAIM_HOLD_WORD = { [ES9.std]: '出處支持存量覆核判不了', [ES8.s
  * need test in nodejs.
  *
  * const undo = []
- * await registerHolds(env, ctx, { coreId, concept: '黑洞', ap: { exhausted: ['n-a'] } }, { undo })
+ * await registerHolds(env, ctx, { coreId, concept: '黑洞', ap: { exhausted: ['n-a'] }, msg }, { rev: state.rev + 1, undo })
  */
 export async function registerHolds(env, ctx, o, opt) {
     ctx = { ...ctx, log: lineLogOf(ctx.log) }
@@ -302,9 +302,9 @@ const DISPUTE_WHY = Object.freeze({ ...EXTRACT_PANEL_WHY_LABELS, 'dissolve-rejec
  * @param {Object} s 輸入核心狀態
  * @returns {Promise<Map>} 回傳 Map(oid → 紀錄);無 checks 集合回空 Map
  * @example
- * need test in nodejs.
- *
- * const recs = await claimChecksOf(env, coreId, state)
+ * const checks = { get: async (id) => (id.includes('C1') ? { id, hash: 'h1' } : null) }
+ * console.log(await claimChecksOf({ stores: { checks } }, 'c1', { claims: [{ id: 'C1', status: 'active' }, { id: 'C2', status: 'active' }] }), await claimChecksOf({ stores: {} }, 'c1', { claims: [] }))
+ * // => Map(1) { 'c1:C1' => { id: 'claim:c1:C1', hash: 'h1' } } Map(0) {}
  */
 export async function claimChecksOf(env, coreId, s) {
     const out = new Map()

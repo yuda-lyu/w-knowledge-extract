@@ -11,7 +11,7 @@
 //   評分之真 AI 測試另需建調度層(工作流入口)、落報表與失敗類別之說明(評分模組本身經核心之命令列建調度層,不需抓取埠列之);
 //   使用者對待判之重試要求與豁免亦經本檔;JSONL 之讀法(readJsonlRows:缺檔空、壞行略過——測試讀影響帳等用;套件程式碼只寫不讀)亦經本檔。
 // 【領域中立詞表】四套件之中立掃描共用抓取套件之測試詞表(其 test/tools/domainTerms;自檢在抓取套件之 unit-domain-terms)——同一規則只一份。
-// 【共用測試件】記憶體集合(memStore)、靜音日誌(nullLogger)、位置無關之共用件(testKit:日誌之替身、暫存根之工廠、子階段 report、集合之開關…)、
+// 【共用測試件】記憶體集合(memStore)、靜音日誌(nullLogger)、設定型別之邊界樣本(settingSamples)、位置無關之共用件(testKit:日誌之替身、暫存根之工廠、子階段 report、集合之開關…)、
 //   原始碼之詞法器(sourceScan)、假 OpenAI 相容伺服器與真調度層之組裝(fakeRest)、舊名與沿革及面向使用者字樣之判準(historyMarks)皆在抓取套件之
 //   test/tools(四套件同一份;各件「只定義於其家」),本套件之測試經本檔取用。
 // 【指定詞】抓取套件為 npm 套件:主入口 'w-knowledge-capture/src/WKnowledgeCapture.mjs'(同抓取埠)、測試件 'w-knowledge-capture/test/tools/<檔>'(隨其 tarball 發布)。
@@ -26,6 +26,7 @@ export {
 export { DOMAIN_TERM_RE, domainTermsIn } from 'w-knowledge-capture/test/tools/domainTerms.mjs'
 export { memStore } from 'w-knowledge-capture/test/tools/memStore.mjs'
 export { nullLogger } from 'w-knowledge-capture/test/tools/nullLogger.mjs'
+export { SETTING_SAMPLES } from 'w-knowledge-capture/test/tools/settingSamples.mjs'
 export {
     pkgRootOf, tmpRootsOf, removeRoots, silentLog, recLog, plainLog, logsOf, fileLogFactory, resetConceptFold, subReport, withStores, findFiles, readJsonFile,
     FIXED_CLOCK, msgOf, sleep, mkCtx,

@@ -56,10 +56,11 @@ const FIX = {
  *        evidence?:{ apply, levels, selfLimitOf }(ES13;未給則不檢), notesById?:Map(證據重算用), weakEvidence?:String(ES13 另認之限制句) }
  * @returns {Object} 回傳 { problemsOf(ops):Map(op → 問題陣列), issuesOf(ops):Array(審計意見形狀), screen(ops, o?):{ ops, rejected, droppedRefs } }
  * @example
- * need test in nodejs.
- *
- * const std = createOpStandards({ state, batch, contentOf, docIdOf, applyCtx, evidence })
- * const problems = std.check(ops)
+ * const batch = [{ code: 'N1', id: 'n-a' }]
+ * const std = createOpStandards({ state: emptyState(), batch, contentOf: () => '盤內緣之溫度為 100 度' })
+ * const ops = [{ op: 'add', ref: 'r0', kind: 'rule', text: '盤內緣之溫度為 300 度', basis: '觀測', sources: ['N1'], critique: '單一觀測' }]
+ * console.log([...std.problemsOf(ops).values()].flat().map((p) => [p.std, p.detail]))
+ * // => [ [ 'ES2', '數字 300 不見於本操作所引出處與所觸及條目' ] ]
  */
 export function createOpStandards(ctx = {}) {
     const state = ctx.state
@@ -305,10 +306,11 @@ export function applyCtxOf(domain, o = {}) {
  * @returns {Object} 回傳 { ops(通過者), rejected:[{ op, why:[String], problems?:[…](納入閘之問題) }], flagged, droppedRefs(納入閘所記), guardRejected:Integer, stdRejected:Integer }
  * @throws {Error} o.guard 非函數時拋出
  * @example
- * need test in nodejs.
- *
- * const r = gateOps(ops, { guard: guardOps, state, std })
- * console.log(r.ops.length, r.rejected.length)
+ * const ops = [{ op: 'add', ref: 'r0', kind: 'rule', text: '盤內緣之溫度為 300 度', basis: '觀測', sources: ['N1'], critique: '單一觀測' }, { op: 'revise', id: 'C1', fields: { text: '乙' }, reason: '改寫' }]
+ * const { state } = coreStateOf({ claims: [{ text: '甲', sources: ['n-a'] }] })
+ * const r = gateOps(ops, { guard: guardOps, state, visible: new Set() })
+ * console.log(r.ops.map((op) => op.op), r.rejected.map((x) => x.why))
+ * // => [ 'add' ] [ [ '守門：目標 C1 未於提示詞中附全文（只見索引行之條目不可改狀態）' ] ]
  */
 export function gateOps(ops, o = {}) {
     if (!isfun(o?.guard)) throw new Error('gateOps 需要 o.guard（操作守門函數）')

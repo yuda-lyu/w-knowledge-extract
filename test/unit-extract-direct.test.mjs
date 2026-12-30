@@ -602,6 +602,33 @@ describe('unit-extract-direct', function() {
             assert.equal(out.filter((o) => o.op === 'question_add').length, 1)
         })
 
+        it('programUnion:代表未帶選填目標欄位(claim、by)而同群有帶者 → 取其值(票多者先);代表已帶者不動;皆未帶者不補', () => {
+            // 規則:programUnion JSDoc「代表缺選填目標欄位者取同群帶有者之值」——合為一條時不得把別席已指之目標丟掉
+            for (const [k, base] of [['claim', { op: 'param_add', name: '門檻', value: '3', sources: ['N1'] }], ['by', { op: 'supersede', id: 'C1', reason: '舊說', validPeriod: '較早', sources: ['N1'] }]]) {
+                const unionOf = (...vals) => {
+                    const cands = vals.map((v, i) => ({ seat: i + 1, provider: `p${i + 1}`, ops: [{ ...base, ...(v === undefined ? {} : { [k]: v }), _oid: `a${i + 1}_1` }] }))
+                    const out = programUnion(cands, voteOps(cands))
+                    assert.equal(out.length, 1, k)
+                    return out[0]
+                }
+                assert.deepEqual([undefined, null, ' '].map((v) => unionOf(v, 'C8', 'C9')[k]), ['C8', 'C8', 'C8'], k)
+                assert.deepEqual([unionOf('C7', 'C8')[k], k in unionOf(undefined, undefined)], ['C7', false], k)
+            }
+        })
+
+        it('programUnion:計票表沒有之操作以 0 票計——代表仍為有票者,與候選之序無關', () => {
+            // 規則:programUnion JSDoc「取票多、文字長者為代表」;無票者之文字較長,只有以 0 票計才不成為代表
+            const cands = [
+                { seat: 1, provider: 'p1', ops: [addOp('a1_1', T1, { sources: ['N1'] })] },
+                { seat: 2, provider: 'p2', ops: [addOp('a2_1', T2, { sources: ['N2'] })] },
+            ]
+            const votes = new Map([['a1_1', { votes: 1 }]])
+            for (const list of [cands, cands.slice().reverse()]) {
+                const out = programUnion(list, votes)
+                assert.deepEqual([out.length, out[0].text, out[0].sources.slice().sort()], [1, T1, ['N1', 'N2']])
+            }
+        })
+
         it('programUnion:dispute_update 之補方取聯集(同立場去重)、說明取長者', () => {
             // 規則:programUnion 內註解「爭議補方取聯集(同立場者去重)、說明取長者(終審 §3 D5i)」
             const cands = [
@@ -898,6 +925,91 @@ describe('unit-extract-direct', function() {
                     assert.match(s.rejected[0].reason, /^出處 N9 /)
                     const t = validateVia([addOut('def'), depOut('@def', ['a1_2'], 'N1', { name: '完全無關之名稱', value: '另一值' })], by)
                     assert.match(t.rejected[0].reason, /^文字與所引候選差異過大/)
+                })
+            })
+
+            describe('所引候選帶選填目標欄位(claim／by)而整合輸出缺之(EXT-28)', function() {
+                // 規則:validateVia JSDoc「整合輸出缺選填目標欄位而所引候選帶之者:相異值只有一個即補回,兩個以上即以 target-mismatch 拒收」
+                //   ——不補則參數不掛主張、取代不記取代者,而候選明明都指了
+                const P = { op: 'param_add', name: '門檻', value: '3', sources: ['N1'] }
+                const S = { op: 'supersede', id: 'C1', reason: '舊說', validPeriod: '較早', sources: ['N1'] }
+                const mapOf = (...ops) => new Map(ops.map((o, k) => [`k_${k + 1}`, { ...o, _oid: `k_${k + 1}` }]))
+                const outOf = (base, m, o = {}) => ({ ...base, ...o, via: [...m.keys()] })
+
+                for (const [k, base, x, y] of [['claim', P, 'C1', 'C2'], ['by', S, 'C3', 'C4']]) {
+                    it(`${k}:缺鍵、null、空白皆算缺;相異值只有一個(含混引未帶者、兩席同值)→ 補回並標記,不拒收`, () => {
+                        for (const cands of [[{ ...base, [k]: x }], [base, { ...base, [k]: x }], [{ ...base, [k]: x }, { ...base, [k]: x }]]) {
+                            const m = mapOf(...cands)
+                            for (const o of [{}, { [k]: undefined }, { [k]: null }, { [k]: '' }, { [k]: '  ' }]) {
+                                const r = validateVia([outOf(base, m, o)], m)
+                                assert.deepEqual([r.rejected.length, r.ops[0][k], r.ops[0]._restored], [0, x, [k]], JSON.stringify([cands.length, o]))
+                            }
+                        }
+                    })
+
+                    it(`${k}:相異值兩個以上 → 以 target-mismatch 拒收並列出各值;判式次序同目標比對(先於出處)`, () => {
+                        const m = mapOf({ ...base, [k]: x }, { ...base, [k]: y })
+                        for (const o of [{}, { sources: ['N9'] }]) {
+                            const r = validateVia([outOf(base, m, o)], m)
+                            assert.equal(r.ops.length, 0)
+                            assert.deepEqual([r.rejected[0].kind, r.rejected[0].reason], ['target-mismatch', `未給目標 ${k}，而所引候選之值不一（${x}、${y}）（整合不可略去操作之目標）`])
+                        }
+                    })
+
+                    it(`${k}:所引候選皆未帶、或輸出已給 → 不補、不標記`, () => {
+                        const none = mapOf(base, { ...base, [k]: ' ' })
+                        const r0 = validateVia([outOf(base, none)], none)
+                        assert.deepEqual([r0.rejected.length, k in r0.ops[0], '_restored' in r0.ops[0]], [0, false, false])
+                        const m = mapOf({ ...base, [k]: x }, { ...base, [k]: y })
+                        const r1 = validateVia([outOf(base, m, { [k]: y })], m)
+                        assert.deepEqual([r1.rejected.length, r1.ops[0][k], '_restored' in r1.ops[0]], [0, y, false])
+                    })
+
+                    it(`${k}:該候選之此目標經試套判定不成立(不存在、種類不符、所依新項未成立…)→ 不採;因他故(如缺出處)被拒者照採`, () => {
+                        for (const kind of ['item-not-found', 'target-kind-mismatch', 'ref-undefined', 'dependency-rejected']) {
+                            const m = mapOf({ ...base, [k]: 'C99', _trial: '不成立', _trialKind: kind })
+                            const r = validateVia([outOf(base, m)], m)
+                            assert.deepEqual([r.rejected.length, k in r.ops[0]], [0, false], kind)
+                            const mixed = mapOf({ ...base, [k]: 'C99', _trial: '不成立', _trialKind: kind }, { ...base, [k]: x })
+                            assert.deepEqual(validateVia([outOf(base, mixed)], mixed).ops[0][k], x, `${kind}:只剩一個可用之值`)
+                        }
+                        const m = mapOf({ ...base, [k]: x, _trial: '無本批出處', _trialKind: 'no-batch-source' })
+                        assert.equal(validateVia([outOf(base, m)], m).ops[0][k], x)
+                    })
+                }
+
+                it('只補該操作種類所有之欄:候選於他種操作夾帶之同名鍵不採;必填目標欄(id、into、dispute)缺漏者之處置不變', () => {
+                    const m = mapOf({ ...P, by: 'C3' }, { op: 'add', kind: 'rule', text: T1, sources: ['N1'], claim: 'C1' })
+                    const r = validateVia([outOf(P, m)], m)
+                    assert.deepEqual([r.rejected.length, 'by' in r.ops[0], 'claim' in r.ops[0]], [0, false, false])
+                    for (const [k, base] of [['id', { op: 'retract', reason: '重複', into: 'C1' }], ['into', { op: 'retract', id: 'C2', reason: '重複' }], ['dispute', { op: 'contest', id: 'C1', sources: ['N1'] }]]) {
+                        const q = mapOf({ ...base, [k]: 'D1' })
+                        const z = validateVia([outOf(base, q)], q)
+                        assert.deepEqual([z.rejected.length, k in z.ops[0]], [0, false], k)
+                    }
+                })
+
+                it('候選之目標為同差量新條目:整合員改了名 → 補回輸出之名;合併而未給 ref → 兩席之舊名視為同一條;未收其定義 → 補回舊名,皆由 closeRefs 接上', () => {
+                    const seatOf = (seat) => prefixCandidate({ ops: [{ op: 'add', ref: 'def', kind: 'rule', text: T1, basis: '觀測', sources: ['N1'] }, { ...P, claim: '@def' }], skipped: [] }, seat)
+                    const cands = [1, 2].map((seat) => ({ seat, ...seatOf(seat) }))
+                    const by = new Map(cands.flatMap((c) => c.ops.map((op) => [op._oid, op])))
+                    const addOut = (o) => ({ op: 'add', kind: 'rule', text: T1, basis: '觀測', sources: ['N1'], via: ['a1_1', 'a2_1'], ...o })
+                    const dep = { ...P, via: ['a1_2', 'a2_2'] }
+                    for (const [ops, claim] of [[[addOut({ ref: 'x' }), dep], '@x'], [[addOut({}), dep], '@a1_def'], [[{ ...dep, via: ['a2_2'] }], '@a2_def']]) {
+                        const r = validateVia(ops, by)
+                        assert.equal(r.rejected.length, 0, r.rejected[0]?.reason)
+                        const got = r.ops.find((o) => o.op === 'param_add')
+                        assert.equal(got.claim, claim)
+                        const closed = closeRefs(r.ops.map((o, n) => ({ ...o, _oid: `i_${n + 1}` })), cands).ops
+                        assert.ok(closed.some((o) => o.op === 'add' && `@${o.ref}` === closed.find((z) => z.op === 'param_add').claim), claim)
+                    }
+                    // 兩席各指不同之新條目而皆收入:分不出該掛哪一條
+                    const two = validateVia([addOut({ ref: 'x', via: ['a1_1'] }), addOut({ ref: 'y', via: ['a2_1'] }), dep], by)
+                    assert.deepEqual([two.ops.length, two.rejected[0].kind, two.rejected[0].reason], [2, 'target-mismatch', '未給目標 claim，而所引候選之值不一（@x、@y）（整合不可略去操作之目標）'])
+                    // 定義之新增試套被拒而整合員修正後收入者仍補回;未收入者其目標不成立,不補
+                    const bad = new Map(by).set('a1_1', { ...by.get('a1_1'), _trial: '缺標注', _trialKind: 'missing-field' }).set('a1_2', { ...by.get('a1_2'), _trial: '所依新項未成立', _trialKind: 'dependency-rejected' })
+                    assert.equal(validateVia([addOut({ ref: 'x', via: ['a1_1'] }), { ...dep, via: ['a1_2'] }], bad).ops[1].claim, '@x')
+                    assert.equal('claim' in validateVia([{ ...dep, via: ['a1_2'] }], bad).ops[0], false)
                 })
             })
 

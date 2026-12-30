@@ -2,14 +2,13 @@
 //
 // 【為何須一份】同一概念可有兩個以上之核心(概念層與類別層同名、尚未併入之分身),主核心依記錄之版本、篇數、更新時刻選出;重練刪去記錄、回退降低版本,
 //   主從隨之改變——重送同一指令時若只重新選主核心,動到的是另一個核心。
-// 【判定之序】兩函數同一序:
+// 【判定之序】兩函數同一序(抓取套件之 resendTargetOf,四套件同一份;本件只判各核心之狀態);①有數個者先續作時刻最新者(時刻無法換算者排最後,同時刻依 id):
 //   ①前次未完成者 → 續作它(重練:意圖未標 done;回退:末筆沿革為 rollback,而投影未完成之標記仍在,或有登錄時刻不晚於該次回退之待判未結案);
 //   ②前次已完成而管線尚未消化者 → 不動任何核心(只有重練有此態:意圖已標 done 而仍在意圖檔內);
 //   ③以上皆無 → 主核心(概念層先於類別層;stores/conceptSelection 之 coreForKey)。
 // 【判不出者停下】回退之①須讀各同鍵核心之狀態、標記與待判;讀不到而可能是未完成者,不當成已完成而改做另一個核心。
 
-import { cmp, msOfTimeTZ, normalizeConcept, oneline } from '../core/capturePackage.mjs'
-import { cmpTime } from '../core/readValues.mjs'
+import { msOfTimeTZ, normalizeConcept, oneline, resendTargetOf } from '../core/capturePackage.mjs'
 import { coreForKey, liveCoresOf } from '../stores/conceptSelection.mjs'
 import { hasDirty } from '../stores/coreResume.mjs'
 import { coreHoldsToCloseOf } from '../stores/extractHolds.mjs'
@@ -18,7 +17,7 @@ import { coreHoldsToCloseOf } from '../stores/extractHolds.mjs'
 const primaryOf = (cores, key) => coreForKey(cores, 'concept', key) || coreForKey(cores, 'category', key)
 
 /**
- * 重練之對象(檔頭【判定之序】)
+ * 重練之對象(檔頭【判定之序】);時刻取意圖之 at(記意圖之時刻)
  *
  * @param {Array} cores 輸入核心記錄陣列
  * @param {String} key 輸入正規化後之概念鍵
@@ -31,11 +30,10 @@ const primaryOf = (cores, key) => coreForKey(cores, 'concept', key) || coreForKe
  */
 export function regenTargetOf(cores, key, intents) {
     const mine = Object.keys(intents).filter((id) => intents[id].key === key)
-    const left = mine.find((id) => intents[id].done !== true)
-    const id = left ?? mine[0]
-    if (id !== undefined) return { mode: left === undefined ? 'done' : 'resume', id, rec: cores.find((c) => c.id === id) || null }
-    const rec = primaryOf(cores, key)
-    return rec ? { mode: 'fresh', id: rec.id, rec } : null
+    const t = resendTargetOf(mine.map((id) => ({ id, state: intents[id].done === true ? 'done' : 'undone', at: intents[id].at })), primaryOf(cores, key))
+    if (!t) return null
+    const { id } = t.item
+    return { mode: t.mode, id, rec: t.mode === 'fresh' ? t.item : cores.find((c) => c.id === id) || null }
 }
 
 /**
@@ -78,25 +76,26 @@ async function rollbackLeftOf(env, id, cur) {
 export async function rollbackTargetOf(cores, key, env) {
     const primary = primaryOf(cores, key)
     if (!primary) return null
-    const todo = []
-    const blocked = []
+    const list = []
     let fresh = null
     for (const rec of liveCoresOf(cores).filter((c) => normalizeConcept(c.concept) === key)) {
         const cur = env.store.load(rec.id)
         let x = null
+        let why = null
         try {
             x = await rollbackLeftOf(env, rec.id, cur)
         }
         catch (e) {
-            blocked.push({ mode: 'blocked', rec, cur, why: e.message })
+            why = e.message
         }
-        if (x && (x.undone || x.left.length)) todo.push({ mode: 'resume', rec, cur, ...x })
+        const undone = !!x && (x.undone || x.left.length > 0)
+        list.push({ id: rec.id, at: x?.last.at, state: why !== null ? 'unknown' : (undone ? 'undone' : 'none'), found: { rec, cur, ...(why !== null ? { why } : x) } })
         if (rec === primary) fresh = { mode: 'fresh', rec, cur, unread: x?.unread ?? [] }
     }
-    todo.sort((a, b) => cmpTime(b.last.at, a.last.at) || cmp(String(a.rec.id), String(b.rec.id)))
-    if (todo.length) return todo[0]
-    // 主核心之狀態檔不可用者由呼叫端以其狀態拒絕
-    return fresh.cur.status === 'ok' && blocked.length ? blocked[0] : fresh
+    const t = resendTargetOf(list, null)
+    // 判不出者停下;主核心之狀態檔不可用者由呼叫端以其狀態拒絕
+    if (t?.mode === 'resume' || (t?.mode === 'blocked' && fresh.cur.status === 'ok')) return { mode: t.mode, ...t.item.found }
+    return fresh
 }
 
 export default { regenTargetOf, rollbackTargetOf }

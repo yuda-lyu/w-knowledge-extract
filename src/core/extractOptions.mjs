@@ -29,6 +29,12 @@ const STR_LIST = Object.freeze({ check: isestr, desc: 'a non-empty string' })
 /** 檔名段(單一檔名,不含路徑) */
 const SEGMENT = Object.freeze({ segment: true })
 
+/**
+ * createExtractRuntime 之 opt 之內部鍵(值為函數:收下「套用概念折疊」之函數,由呼叫端於其後之檢核全部通過時才呼叫):折疊為行程內共用,建構失敗者不得改到
+ *   既有實例之設定。以 Symbol 為鍵者不入公開之可用鍵;他總組裝不需此鍵,未給即於執行期件之檢核全部通過時套用
+ */
+export const DEFER_FOLD = Symbol('w-knowledge-extract deferConceptFold')
+
 /** 檔名時戳之字數上限:封存檔名為「核心 id.副檔名.標記-時戳-序號」,時戳過長會使改名失敗而停在半途 */
 const STAMP_MAX = 64
 
@@ -236,4 +242,4 @@ export function estrArg(v, name) {
     return v
 }
 
-export default { strictReader, countOf, boolOf, funOf, estrOf, strListOf, isFileStamp, fileStampArg, stampOf, arrArg, strListArg, estrArg }
+export default { DEFER_FOLD, strictReader, countOf, boolOf, funOf, estrOf, strListOf, isFileStamp, fileStampArg, stampOf, arrArg, strListArg, estrArg }

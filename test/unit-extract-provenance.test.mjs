@@ -20,7 +20,7 @@ import { runPending } from '../src/workflow/pending.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { coreStateOf } from '../src/standards/esCases.mjs'
 import { regenCore } from '../src/ops/regenCore.mjs'
-import { hasCoreArchive } from '../src/stores/coreStore.mjs'
+import { coreStoreOf, hasCoreArchive } from '../src/stores/coreStore.mjs'
 import { coreVersionsByProvenance } from '../src/ops/coreVersionsByProvenance.mjs'
 import { callRoleOf, CALL_ROLES, producedOfCalls, producedMetaOf, triedProviderOf, standardsFixProducedOf, STANDARDS_FIX_STAGE } from '../src/core/producedChain.mjs'
 import { reviveItems, withdrawSources } from '../src/stores/coreState.mjs'
@@ -463,6 +463,38 @@ describe('unit-extract-provenance', function() {
             assert.deepEqual((await queryOf({})).map((x) => x.version), [2], '無 produced 者不出現(不回填)')
             assert.deepEqual((await queryOf({ stage: 'extract' })).map((x) => x.version), [2])
             fs.writeFileSync(files[0], before[0])
+        })
+
+        it('P4 狀態檔不可用者拋而不略過(名單少列即漏撤):讀不到、毀損而無上一版、非本格式版本皆拋並載核心 id 與原因;由上一版讀得者照列;沒有狀態檔者不列', async () => {
+            const [core] = await coresOf(flow2)
+            const dirs = flow2.info().dirs
+            const store = coreStoreOf(dirs)
+            const [at, prev] = [store.fileOf(core.id), store.prevOf(core.id)]
+            const texts = [at, prev].map((f) => fs.readFileSync(f, 'utf8'))
+            const versionsNow = async () => (await queryOf({})).map((x) => x.version)
+            const now = await versionsNow()
+            const refused = (why) => (x) => x.message.startsWith('coreVersionsByProvenance：1 個核心之狀態檔不可用，其版本是否合於條件無從得知：') && x.message.includes(`${core.id}（${why}`)
+            try {
+                fs.writeFileSync(at, '{ 壞檔')
+                assert.deepEqual(await versionsNow(), now.slice(0, -1), '前提：由上一版讀得(少最新一版)')
+                fs.rmSync(prev)
+                await assert.rejects(() => queryOf({}), refused('狀態檔毀損且無上一版可還原'))
+                // 條件不影響:不可用者是否合於條件無從得知
+                await assert.rejects(() => queryOf({ stage: 'rollback' }), refused('狀態檔毀損且無上一版可還原'))
+                fs.writeFileSync(at, JSON.stringify({ ...JSON.parse(texts[0]), v: 99 }))
+                await assert.rejects(() => queryOf({}), refused('狀態檔非本格式版本'))
+                fs.rmSync(at)
+                assert.deepEqual(await versionsNow(), [], '沒有狀態檔者沒有版本可列')
+                fs.mkdirSync(at) // 同名之夾:讀取得 EISDIR,屬讀不到
+                await assert.rejects(() => queryOf({}), refused('狀態檔讀取失敗'))
+                fs.rmdirSync(at)
+            }
+            finally {
+                fs.rmSync(at, { recursive: true, force: true })
+                fs.writeFileSync(at, texts[0])
+                fs.writeFileSync(prev, texts[1])
+            }
+            assert.deepEqual(await versionsNow(), now)
         })
 
         it('P3 重練後新核心之第一版為 regen-core、其後之版本為 extract', async () => {

@@ -22,17 +22,16 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { msOfTimeTZParam, normalizeConcept, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
-import { entryExists } from '../core/entryExists.mjs'
+import { entryExists, normalizeConcept, resolveHold } from '../core/capturePackage.mjs'
 import { liveCoresOf } from '../stores/conceptSelection.mjs'
 import { ARCHIVE_TAGS, coreStoreOf, coreAuxDirs } from '../stores/coreStore.mjs'
-import { strictReader, boolOf, estrOf, fileStampArg, isFileStamp, stampOf } from '../core/extractOptions.mjs'
+import { strictReader, boolOf, estrOf, isFileStamp, stampOf } from '../core/extractOptions.mjs'
 import { uniquePathOf } from '../core/uniquePath.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
 import { coreMdFileOf } from '../stores/coreResume.mjs'
 import { EXTRACT_API_HINT, coreHoldsToCloseOf } from '../stores/extractHolds.mjs'
 import { readRegenIntents, writeRegenIntents } from '../stores/regenIntent.mjs'
-import { lockOptOf, runInOpLock } from './opLock.mjs'
+import { lockOptOf, opClockOf, runInOpLock } from './opLock.mjs'
 import { regenTargetOf } from './opTarget.mjs'
 
 /** regenCore 可給之選項鍵(domain 不讀:與 rollbackCore 共用同一份選項之呼叫端會一併給) */
@@ -77,13 +76,13 @@ export async function listCores(stores) {
  * @param {Object} [opt.clock] 輸入時鐘(取 iso8、stamp8)，未給依預設時區;iso8() 須帶時差(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm),stamp8() 之限制同 opt.stamp
  * @param {Boolean} [opt.dryRun=false] 輸入預演:只回 plan,不寫任何東西
  * @returns {Promise} 回傳 Promise，resolve 回傳 { ok:Boolean, notFound:Boolean, locked?:Boolean, dryRun?:Boolean, coreId(所重練之核心;找不到或鎖住者無), concept, version, availableNotes, archived:Array,
- *   holdsResolved:Array(結案之登錄鍵), plan?:{ state, prev, md, record:Boolean, holds:Array, stamp }(預演), messages:Array };
+ *   holdsResolved:Array(結案之登錄鍵), plan?:{ state, prev, md, record:Boolean, holds:Array, stamp(未給 opt.stamp、意圖亦無可用者而時鐘取不到可作檔名之時戳者為空字串) }(預演), messages:Array };
  *   同概念之前次重練已完成而管線尚未消化者不動任何核心,回 { ok:true, alreadyDone:true, coreId(前次所重練者), concept, version:null, archived:[], holdsResolved:[], messages }
  *   (預演同,不帶 plan;無 availableNotes);
  *   執行鎖釋放失敗者 messages 末項寫明(ok 不變);本體拋錯而釋放亦失敗者拋新錯誤(訊息＝原錯誤之訊息加該說明,cause 為原錯誤,原有之 code 帶出)
  * @throws {Error} stores 缺必要方法(含 holds)、opt.dirs 缺 core／state、opt 含不認得之鍵、或 lockFile／staleMs／stamp／by／dryRun 給了而無效(訊息「invalid opt.<鍵>: must be
- *   <種類>」)時拋出,皆先於任何讀寫;自備時鐘之 iso8() 非帶時差之時刻字串(預演不取、不檢)或 stamp8() 不能作檔名時拋出(訊息同式,名稱為
- *   opt.clock.iso8()、opt.clock.stamp8()),先於任何寫入;狀態檔、上一版或 md 之有無讀不到時拋出(記意圖之前即拋者什麼都沒改;其後者重跑即續作)
+ *   <種類>」)時拋出,皆先於任何讀寫;自備時鐘之 iso8() 非帶時差之時刻字串或 stamp8() 不能作檔名時拋出(訊息同式,名稱為
+ *   opt.clock.iso8()、opt.clock.stamp8()),先於取鎖(預演不驗;給了 opt.stamp 者照驗);狀態檔、上一版或 md 之有無讀不到時拋出(記意圖之前即拋者什麼都沒改;其後者重跑即續作)
  * @example
  * need test in nodejs.
  *
@@ -117,17 +116,30 @@ export async function regenCore(stores, conceptArg, opt = {}) {
         return { ok: false, notFound: true, archived: [], holdsResolved: [], messages: [`找不到概念「${conceptArg}」的核心知識`] }
     }
 
+    // 時鐘所給之值先驗再取鎖(ops/opLock 檔頭;意圖、待判之結案時刻與封存檔名皆用之,意圖檔之隔離亦是寫入):給了 opt.stamp 或續作者亦驗;預演不驗
+    const clock = opClockOf(opt.clock, 'opt.clock')
+    if (!dryRun) {
+        clock.iso8()
+        clock.stamp8()
+    }
+    // 預演所顯示之時戳:只有未給 opt.stamp 而意圖亦無可用者才試取;取不到或不能作檔名者為空字串(預演不寫檔,不因時鐘而失敗)
+    const previewStamp = () => {
+        try {
+            return clock.stamp8()
+        }
+        catch {
+            return ''
+        }
+    }
+
     stores = intakeStoresOf(stores)
     return runInOpLock(lockOpt, {
         onLocked: (m) => ({ ok: false, notFound: false, locked: true, archived: [], holdsResolved: [], messages: [`管線執行中，未重練：${m}`] }),
         onLeft: (r, why) => ({ ...r, messages: [...r.messages, why] }),
         body: async () => {
             const dirs = opt.dirs
-            const clock = isfun(opt.clock?.iso8) && isfun(opt.clock?.stamp8) ? opt.clock : resolveClockCfg(opt.clock)
-            // 時鐘所給之值先驗(意圖、待判之結案時刻與封存檔名皆用之;意圖檔之隔離亦是寫入):時戳須為單一檔名,寫入時刻須帶時差(預演不取時刻、不檢)
-            const stampNow = fileStampArg(clock.stamp8())
             const at = dryRun ? '' : clock.iso8()
-            if (!dryRun) msOfTimeTZParam(at, 'opt.clock.iso8()', { required: true })
+            const stampNow = dryRun ? '' : clock.stamp8()
             const by = ownBy ? intakeLineOf(ownBy) : 'api'
             const key = normalizeConcept(conceptArg)
             const messages = []
@@ -145,7 +157,7 @@ export async function regenCore(stores, conceptArg, opt = {}) {
             const prior = intents.cores[id]?.done === false ? intents.cores[id] : null
             // 續作沿用意圖之時戳;所載者不能作檔名(舊版收下而卡在封存)即改用新時戳,否則每次續作都停在同一步
             const priorStamp = isFileStamp(prior?.stamp) ? prior.stamp : ''
-            const stamp = priorStamp || (ownStamp ?? stampNow)
+            const stamp = priorStamp || ownStamp || (dryRun ? previewStamp() : stampNow)
             const concept = target?.concept || prior?.concept || conceptArg
             const scope = target?.scope || prior?.scope || 'concept'
             const notes = await stores.notes.select()
@@ -154,7 +166,8 @@ export async function regenCore(stores, conceptArg, opt = {}) {
             messages.push(target
                 ? `概念「${concept}」：現為 v${target.version}（依據 ${target.noteCount} 篇），可用筆記 ${available.length} 篇${prior ? `；${priorWord}未完成，續作` : ''}`
                 : `概念「${concept}」：${priorWord}中斷於刪記錄之後，續作；可用筆記 ${available.length} 篇`)
-            if (prior && !priorStamp) messages.push(`前次重練之意圖所載時戳不能作檔名，封存改用 ${stamp}`)
+            if (prior && !priorStamp) messages.push(`前次重練之意圖所載時戳不能作檔名，封存改用${stamp ? ` ${stamp}` : '執行時之時戳'}`)
+            if (!stamp) messages.push('封存檔名之時戳於執行時取自時鐘（預演時取不到可用者）')
 
             const store = coreStoreOf(dirs)
             const aux = coreAuxDirs(dirs)

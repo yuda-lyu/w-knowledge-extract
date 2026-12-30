@@ -47,7 +47,7 @@ export const ANNOTATION_UNSTATED = '出處未載'
 export const CORE_STANDARDS = [
     { id: 'ES1', title: '不變式、外洩、長度硬上限', kind: 'program', v: 2 },
     { id: 'ES2', title: '數字紮根於本條所引出處', kind: 'program', v: 1 },
-    { id: 'ES3', title: '正體', kind: 'program', v: 2, appliesTo: ['zh-Hant-TW'] },
+    { id: 'ES3', title: '正體', kind: 'program', v: 3, appliesTo: ['zh-Hant-TW'] },
     { id: 'ES4', title: '標注明示(銳評、利弊、期間、條件)', kind: 'program', v: 1 },
     { id: 'ES5', title: '已見之衝突有去向(兩端皆可引者)', kind: 'program', v: 1 },
     { id: 'ES6', title: '有效主張即須有本質,且本質非待重寫', kind: 'program', v: 2 },
@@ -324,7 +324,7 @@ export function checkCore(state, ctx = {}) {
         else out.push(result('ES2', STATUS.VIOLATION, `所引出處無之數字：${g.ung.slice(0, 6).join('、')}`, id))
     }
     const forms = (id, texts) => {
-        // ES3 v2:`[[連結]]` 與網址不計(與 SS3 v2、新進守門同一定義 FOREIGN_SPAN_RE);字形政策非臺灣正體 → 不適用
+        // ES3 v3:`[[連結]]` 與網址不計,緊接於網址英數字之後之中文為本文、照檢(與新進守門同一定義 FOREIGN_SPAN_RE);字形政策非臺灣正體 → 不適用
         if (!es3Applies) out.push(result('ES3', STATUS.NA, SCRIPT_NA_DETAIL, id))
         else {
             const bad = texts.filter((x) => scriptBadOf(script, x.text))

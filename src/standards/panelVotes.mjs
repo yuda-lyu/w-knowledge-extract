@@ -135,12 +135,10 @@ export function panelRetryOf(d) {
  * @param {Object} [track] 輸入逐頁之紀錄物件(就地寫 oversize:Boolean、unset:Boolean)
  * @returns {Function} 回傳 (stage, seat, prompt) => Promise<{ ok, data, providerId, stop }>
  * @example
- * need test in nodejs.
- *
  * const track = {}
- * const call = panelCallOf({ call: async (stage, seat, prompt) => ({ ok: true, json: { checks: [] }, providerId: 'p1' }) }, track)
- * const r = await call('check1', { use: 'p1' }, prompt)
- * console.log(r.ok, r.providerId, track)
+ * const call = panelCallOf({ call: async (stage, seat, prompt) => ({ ok: true, json: { checks: [] }, providerId: 'p1', oversize: true }) }, track)
+ * console.log(await call('check1', { use: 'p1' }, '提示詞'), track)
+ * // => { ok: true, data: { checks: [] }, providerId: 'p1', stop: undefined } { oversize: true }
  */
 export function panelCallOf(o, track) {
     return (stage, seat, prompt) => Promise.resolve(o.call(stage, seat, prompt)).then((x) => {
@@ -158,10 +156,13 @@ export function panelCallOf(o, track) {
  * @param {Object} o 輸入 { pages:Array(頁;各為受檢項之陣列,項須有 key), runPage:(page, track)=>Promise<{ decisions:Map, calls, stopped }>(以 panelCallOf(o, track) 呼叫 runPanelPage) }
  * @returns {Promise<Object>} 回傳 { decisions:Map(key → 裁定;材料過大者 { status:'undetermined', why:'oversize', votes:[] }), calls, stopped:Boolean, undecided:Array(key;中止而未判), oversize:Array(key) }
  * @example
- * need test in nodejs.
- *
- * const r = await runPanelPages({ pages: [[a, b]], runPage: (page, track) => runPanelPage({ …, call: panelCallOf(o, track) }) })
- * console.log(r.decisions.size, r.oversize)
+ * const runPage = async (page, track) => {
+ *     track.oversize = page.length > 1
+ *     return { decisions: new Map(page.map((it) => [it.key, { status: 'decided' }])), calls: 2, stopped: false }
+ * }
+ * const r = await runPanelPages({ pages: [[{ key: 'a' }, { key: 'b' }]], runPage })
+ * console.log(r.decisions, r.calls, r.oversize)
+ * // => Map(2) { 'a' => { status: 'decided' }, 'b' => { status: 'decided' } } 6 []
  */
 export async function runPanelPages(o) {
     const queue = (isarr(o?.pages) ? o.pages : []).map((p) => (isarr(p) ? p : [])).filter((p) => p.length)

@@ -131,6 +131,14 @@ describe('unit-selection', function() {
             assert.equal(coreForKey([], 'concept', '甲'), null)
         })
 
+        it('coreForKey:缺 version、noteCount 者以 0 計(不與值為 1 者同分),缺 id 者以空字串計;與陣列之序無關', () => {
+            // 規則:version 降冪 → noteCount 降冪 → updatedAt 降冪 → id 升冪。每組之其餘各鍵都使缺值者占先,只有以 0 計才選到有值者
+            const pick = (...pair) => [pair, pair.slice().reverse()].map((list) => coreForKey(list.map((c) => ({ concept: '甲', ...c })), 'concept', '甲').tag)
+            assert.deepEqual(pick({ tag: '缺', id: 'a', noteCount: 9 }, { tag: '有', id: 'b', version: 1 }), ['有', '有'], 'version')
+            assert.deepEqual(pick({ tag: '缺', id: 'a' }, { tag: '有', id: 'b', noteCount: 1 }), ['有', '有'], 'noteCount')
+            assert.deepEqual(pick({ tag: '缺' }, { tag: '有', id: 'a' }), ['缺', '缺'], 'id')
+        })
+
         it('未關聯者延後:relatedAt 空且建立未滿寬限天數 → 不計 pending;逾寬限放行', () => {
             assert.equal(isReady({ relatedAt: '', createdAt: iso(1 * DAY) }, NOW, 3), false)
             assert.equal(isReady({ relatedAt: '', createdAt: iso(4 * DAY) }, NOW, 3), true)

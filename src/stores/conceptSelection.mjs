@@ -24,10 +24,10 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import { normalizeConcept, noteConceptsOf, noteCreatedMsOf, cmp } from '../core/capturePackage.mjs'
-import { cmpTime } from '../core/readValues.mjs'
 import { SUMMARIZE_VOCAB_DEFAULT } from '../core/summarizePackage.mjs'
 import { isRelated } from '../core/relatePackage.mjs'
 import { EXTRACT_DEFAULT } from '../core/extractSettings.mjs'
+import { primaryOrder, primaryIndexOf } from './coreIndex.mjs'
 import { coreLedgerKeyOf } from './extractLedger.mjs'
 
 const DAY = 86400_000
@@ -94,11 +94,7 @@ export function isMainCore(c, cores) {
 export function coreForKey(cores, scope, key) {
     const list = (isarr(cores) ? cores : []).filter((c) => c && c.status !== CORE_STATUS.merged && (c.scope || 'concept') === scope && normalizeConcept(c.concept) === key)
     if (!list.length) return null
-    list.sort((a, b) => (b.version || 0) - (a.version || 0) ||
-        (b.noteCount || 0) - (a.noteCount || 0) ||
-        cmpTime(b.updatedAt, a.updatedAt) ||
-        cmp(String(a.id || ''), String(b.id || '')))
-    return list[0]
+    return list.sort(primaryOrder)[0]
 }
 
 /**
@@ -263,9 +259,10 @@ export function pickConcepts(notes, cores, opt = {}) {
     }
 
     const cfg = cfgOf(opt)
+    const { coreOf } = primaryIndexOf(liveCoresOf(cores))
     const out = []
     for (const [key, g] of groupByConcept(notes)) {
-        const core = coreForKey(cores, 'concept', key)
+        const core = coreOf('concept', key)
         const t = targetOf({ key, scope: 'concept', display: g.display, primary: g.primary, secondary: g.secondary, core, attempt: cfg.attempts[coreLedgerKeyOf({ scope: 'concept', key })], cfg, nowMs: cfg.nowMs })
         if (t) out.push(t)
     }
@@ -363,10 +360,11 @@ export function pickCategories(notes, cores, opt = {}) {
         if (!byCat.has(cat)) byCat.set(cat, [])
         byCat.get(cat).push(n)
     }
+    const { coreOf } = primaryIndexOf(liveCoresOf(cores))
     const out = []
     for (const [cat, list] of byCat) {
         const key = normalizeConcept(cat)
-        const core = coreForKey(cores, 'category', key)
+        const core = coreOf('category', key)
         const t = targetOf({ key, scope: 'category', display: cat, primary: list, secondary: [], core, attempt: cfg.attempts[coreLedgerKeyOf({ scope: 'category', key })], cfg, nowMs: cfg.nowMs })
         if (t) out.push({ ...t, concept: cat })
     }

@@ -44,10 +44,10 @@ export function bodyHashOf(md) {
  * @param {Object} domain 輸入提煉 domain(noteDigest、contentKeyVersion)
  * @returns {Object} 回傳 { enabled:Boolean(domain 有內容鍵版本), version, keyOf(note) → 雜湊|null, bodyOf(note) → 正文雜湊|null, save() }
  * @example
- * need test in nodejs.
- *
- * const cache = createContentCache(`${dirs.state}/content-cache.json`, domain)
- * const key = cache.keyOf(note)
+ * const cache = createContentCache(path.join(dirs.state, CONTENT_CACHE_FILE), createExtractDomain({}))
+ * console.log(cache.enabled, cache.keyOf({ id: 'n-a', file: path.join(dirs.state, 'no-such.md') }))
+ * cache.save()
+ * // => true null
  */
 export function createContentCache(file, domain) {
     const version = str(domain?.contentKeyVersion)
@@ -121,10 +121,10 @@ export function noteNoTopOf(note, md, rule) {
  * @param {Object|null} rule 輸入證據規則(提煉 domain 之 evidenceRule)
  * @returns {Object} 回傳 { of(note) → Boolean, save() }
  * @example
- * need test in nodejs.
- *
- * const cache = createNoTopCache(`${dirs.state}/notop-cache.json`, domain.evidenceRule)
- * const noTop = cache.judge(note)
+ * const cache = createNoTopCache(path.join(dirs.state, NO_TOP_CACHE_FILE), createExtractDomain({}).evidenceRule)
+ * console.log(cache.of({ id: 'n-a', caveats: ['觀測期短'] }))
+ * cache.save()
+ * // => false
  */
 export function createNoTopCache(file, rule) {
     const off = rule === null || rule === undefined || rule.enabled === false
@@ -173,9 +173,15 @@ export function createNoTopCache(file, rule) {
  * @param {Object} log 輸入日誌
  * @returns {void} 無回傳值(寫不進只 WARN)
  * @example
- * need test in nodejs.
- *
- * saveNoTopCache({ noTopCache }, log)
+ * const warns = []
+ * const noTopCache = {
+ *     save: () => {
+ *         throw new Error('磁碟已滿')
+ *     },
+ * }
+ * saveNoTopCache({ noTopCache }, { warn: (m) => warns.push(m) })
+ * console.log(warns)
+ * // => [ '提煉維護失敗[推定判定快取]：磁碟已滿' ]
  */
 export function saveNoTopCache(env, log) {
     try {

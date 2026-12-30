@@ -108,7 +108,8 @@ export const EXTRACT_REPORT_KEYS = Object.freeze({
             'reviewDisputeOfftopicKept', 'overLimit', 'lengthChecked', 'absoluteTone', 'questionsAdded', 'questionsResolved',
             // 拒收／擋下／剔除／存疑之型別計數(core/rejectKinds;{ 型別碼: 計數 },各鍵之和等於同組之總數:opsRejectedBy＝opsRejected、integrateRejectedBy＝integrateRejected
             //   〔整合輸出之驗證拒收;本組總數亦為新增〕、guardBy＝guardRejected、reviseBlockedBy＝patchBlocked、acceptDroppedBy＝opsDropped、doubtedBy＝opsDoubted)
-            'integrateRejected', ...REJECT_BY_KEYS,
+            //   integrateRestored:整合輸出缺選填目標(param_add 之 claim、supersede 之 by)而依所引候選補回之操作數(照收,不計入 integrateRejected)
+            'integrateRejected', 'integrateRestored', ...REJECT_BY_KEYS,
             // 筆記之消化與材料
             'notesUsed', 'notesSkipped', 'notesUncovered', 'notesExhausted', 'unsectioned', 'mdMissing', 'twinsMerged', 'repaired', 'guardRejected',
             'stdIssues', 'stdRejected', 'auditIssues', 'patchApplied', 'patchBlocked', 'verdictBlocked',

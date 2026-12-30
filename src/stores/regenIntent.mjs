@@ -21,9 +21,13 @@ export { REGEN_FILE }
  * @param {Object} [o={}] 輸入 { stamp?:String, log?:{ warn }, onCorrupt?:(info)=>void, quarantine?:Boolean(預設 true;false＝只讀,壞檔只告警、不改名) }
  * @returns {Object} 回傳 { cores:{ [核心 id]: 意圖 } }(缺檔或壞檔為空)
  * @example
- * need test in nodejs.
- *
- * const intents = readRegenIntents(dirs, { stamp: '20261102', log })
+ * console.log(readRegenIntents(dirs, { stamp: '20261102000000', log }))
+ * writeRegenIntents(dirs, { cores: { c1: { key: '黑洞', scope: 'concept', concept: '黑洞', done: false } } })
+ * console.log(readRegenIntents(dirs))
+ * // => { cores: {} }
+ * //   {
+ * //     cores: { c1: { key: '黑洞', scope: 'concept', concept: '黑洞', done: false } }
+ * //   }
  */
 export function readRegenIntents(dirs, o = {}) {
     const raw = readLedgerJson(path.join(dirs.state, REGEN_FILE), { shape: EXTRACT_LEDGER_SHAPES.regen, stamp: o?.stamp, log: o?.log, onCorrupt: o?.onCorrupt, quarantine: o?.quarantine, hint: '以無意圖續行' })
@@ -38,9 +42,10 @@ export function readRegenIntents(dirs, o = {}) {
  * @returns {void} 無回傳值(原子寫檔;無意圖即刪檔)
  * @throws {Error} data.cores 非物件時拋出(不寫、不刪):當成沒有意圖會刪去整份檔,未完成之重練即無從續作
  * @example
- * need test in nodejs.
- *
- * writeRegenIntents(dirs, { cores: { [coreId]: intent } })
+ * writeRegenIntents(dirs, { cores: { c1: { key: '黑洞', scope: 'concept', concept: '黑洞', done: false } } })
+ * writeRegenIntents(dirs, { cores: {} })
+ * console.log(readRegenIntents(dirs))
+ * // => { cores: {} }
  */
 export function writeRegenIntents(dirs, data) {
     if (!isobj(data?.cores)) throw new Error('invalid data.cores: must be an object')

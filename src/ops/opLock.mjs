@@ -4,10 +4,14 @@
 //   本體完成者附於回傳(onLeft),本體拋錯者附於錯誤;不可無聲。
 // 【不改寫原錯誤】所拋之值屬呼叫者或其相依(可能凍結、message 唯讀、非 Error):釋放成功者原樣拋出;釋放失敗者另拋新錯誤——
 //   訊息＝原訊息加說明、cause＝原值、原有之 code 帶出(呼叫端以 code 分流者不受影響)。取原值之訊息與 code 時不得再拋。
+// 【時鐘之值先驗再取鎖】時鐘無效屬呼叫錯誤,須一律拋出;於取鎖之後才驗者,管線持鎖中即回「持鎖中」而看不出選項有錯,且已動過鎖檔。各函數於取鎖前
+//   以 opClockOf 之產物試取一次(只驗、不用其值),取鎖後另取所用之值:寫入時刻用以分辨待判之登錄在該次維運之前或之後,取自等鎖之前者會早於管線
+//   最後一次登錄。預演不取寫入時刻。
 
 import isestr from 'wsemi/src/isestr.mjs'
-import { acquireLock } from '../core/capturePackage.mjs'
-import { countOf, estrOf } from '../core/extractOptions.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+import { acquireLock, msOfTimeTZParam, resolveClockCfg } from '../core/capturePackage.mjs'
+import { countOf, estrOf, fileStampArg } from '../core/extractOptions.mjs'
 import { EXTRACT_API_HINT } from '../stores/extractHolds.mjs'
 
 /**
@@ -56,6 +60,26 @@ export function lockOptOf(rd) {
 }
 
 /**
+ * 維運函數之時鐘:所取之值不合者即拋(iso8 須帶時差,stamp8 須能作檔名);iso8、stamp8 皆有者原樣採用,否則依預設時區建立
+ *
+ * @param {*} clock 輸入時鐘(可未給)
+ * @param {String} name 輸入訊息中代表該時鐘之名稱(如 'opt.clock')
+ * @returns {Object} 回傳 { iso8:()=>String, stamp8:()=>String }
+ * @throws {Error} 給了而非時鐘物件時拋出;所取之值不合者於取值時拋出(訊息「invalid <name>.iso8(): …」)
+ */
+export function opClockOf(clock, name) {
+    const own = isfun(clock?.iso8) && isfun(clock?.stamp8) ? clock : resolveClockCfg(clock)
+    return {
+        iso8: () => {
+            const at = own.iso8()
+            msOfTimeTZParam(at, `${name}.iso8()`, { required: true })
+            return at
+        },
+        stamp8: () => fileStampArg(own.stamp8(), `${name}.stamp8()`),
+    }
+}
+
+/**
  * 於執行鎖內執行維運函數之本體(未給 lockFile 即不取鎖、直接執行)
  *
  * @param {Object} opt 輸入取鎖選項 { lockFile?, staleMs? }(lockOptOf 之產物)
@@ -63,9 +87,9 @@ export function lockOptOf(rd) {
  * @returns {Promise} 回傳 Promise，resolve 回傳本體之回傳值(持鎖中者為 onLocked 之值、釋放失敗者為 onLeft 之值)
  * @throws {*} 本體拋錯時拋出:釋放成功者為原值;釋放失敗者為新錯誤(cause 為原值)
  * @example
- * need test in nodejs.
- *
- * const r = await runInOpLock({ lockFile }, { body: async () => ({ ok: true, messages: [] }), onLocked: (m) => ({ ok: false, messages: [m] }), onLeft: (r, why) => ({ ...r, messages: [...r.messages, why] }) })
+ * const o = { body: async () => ({ ok: true, messages: [] }), onLocked: (m) => ({ ok: false, messages: [m] }), onLeft: (r, why) => ({ ...r, messages: [...r.messages, why] }) }
+ * console.log(await runInOpLock({ lockFile: path.join(dirs.state, 'run.lock') }, o), await runInOpLock({}, o))
+ * // => { ok: true, messages: [] } { ok: true, messages: [] }
  */
 export async function runInOpLock(opt, o) {
     let lock = null
@@ -88,4 +112,4 @@ export async function runInOpLock(opt, o) {
     return why ? o.onLeft(r, why) : r
 }
 
-export default { lockOptOf, runInOpLock }
+export default { lockOptOf, opClockOf, runInOpLock }

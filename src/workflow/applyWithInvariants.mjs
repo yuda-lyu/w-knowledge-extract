@@ -24,10 +24,11 @@ import { textValueOf as str } from '../core/capturePackage.mjs'
  *   onDropped?:(dropped, firstInv)=>void(有剔除時、最終重套之前呼叫——呼叫端記日誌、降級,並可改 applyCtx.meta 使最終 changelog 計入) }
  * @returns {Object} 回傳 { ok:Boolean(最終無違反), state, ap(最終之 applyDelta 結果), inv:Array(最終仍違反者), dropped:[{ op, id, inv, raw(原操作) }], firstInv:Array(首次之違反說明;無違反為 []), …finish 之 extra }
  * @example
- * need test in nodejs.
- *
- * const r = applyWithInvariants(state, ops, applyCtx, { finish: (ap) => ({ state: ap.state }) })
- * console.log(r.ok, r.dropped.length)
+ * const ops = [{ op: 'add', ref: 'r0', kind: 'rule', text: '甲', basis: '案例', sources: ['N1'], critique: '僅單一案例', pros: ['出處未載'], cons: ['出處未載'] }]
+ * const batch = [{ code: 'N1', id: 'n-a' }]
+ * const r = applyWithInvariants(emptyState(), ops, { batch }, { finish: (ap) => ({ state: commitBatch(ap.state, coverageOf({ batch, applied: ap.applied })) }) })
+ * console.log(r.ok, r.state.claims.map((c) => c.id), r.dropped.length)
+ * // => true [ 'C1' ] 0
  */
 export function applyWithInvariants(state, ops, applyCtx, o = {}) {
     const list = isarr(ops) ? ops : []

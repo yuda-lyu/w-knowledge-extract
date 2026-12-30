@@ -302,6 +302,17 @@ describe('unit-extract-assembly', function() {
             assert.throws(() => build({ stages: [{ name: 'a', run: () => {} }, { name: 'a', run: () => {} }] }), /cfg\.stages 有重複之子階段名：a/)
         })
 
+        it('cfg.stageOpts.<階段>.domain 給了即拋並指向 cfg.domains.extract:管線與 info()、符合度掃描、維運函數同取一份 domain;未給(undefined)者照舊', () => {
+            const domain = createExtractDomain({ vocab: { domain: '海洋學' } })
+            for (const stage of EXTRACT_TAP_STAGE_KEYS) {
+                const say = `cfg.stageOpts.${stage}.domain 不可給：管線與 info()、符合度掃描、維運函數須用同一份 domain，請改給 cfg.domains.extract`
+                for (const v of [domain, {}, null, 'x', 0]) assert.equal(msgOf(() => build({ stageOpts: { [stage]: { domain: v } } })), say)
+                assert.doesNotThrow(() => build({ stageOpts: { [stage]: { domain: undefined } } }))
+            }
+            const flow = build({ domains: { extract: domain } })
+            assert.ok(flow.info().domains.extract === domain)
+        })
+
         it('設定兩段(ai／extract)之子鍵嚴格性由設定解析承擔:總組裝對各組之錯誤原樣拋出(完整路徑可辨)', () => {
             assert.throws(() => build({ extract: { recheck: { perRn: 1 } } }), /settings\.extract\.recheck 含不認得之鍵：perRn（可用：slots、perRun、guard、waitDays、relationImpact）/)
             assert.throws(() => build({ extract: { notesPerConcept: '6' } }), /settings\.extract\.notesPerConcept 須為正整數/)
@@ -345,6 +356,36 @@ describe('unit-extract-assembly', function() {
             assert.equal(normalizeConcept('abc'), 'ABC')
             build({ data: { vocab: { conceptAliases: { 星系: '銀河' } } } })
             assert.equal(normalizeConcept('星系'), normalizeConcept('銀河'))
+        })
+
+        it('概念折疊於全部檢核通過之後才套用:建構失敗者(早於或晚於執行期件之檢核)不改既有設定;折疊之型別錯仍先於席位檢核', () => {
+            const S0 = resolveExtractSettings({})
+            const seatBad = { ai: { ...S0.extract.ai, integrate: { use: 'oc:opencode/no-such-model-free' } } }
+            const a = defineMw({ name: 'a', handle: (m, c, n) => n(m) })
+            const mark = (tag) => (t) => `${tag}:${t}`
+            const fresh = { conceptFold: mark('後') }
+            const failing = {
+                '提示詞之值非函數': () => createExtractRuntime(fresh, S0, { prompts: { propose: 5 } }),
+                'domain 缺成員': () => build({ ...fresh, domains: { extract: {} } }),
+                '關聯 domain 缺成員': () => createExtractRuntime(fresh, S0, { relateDomain: {} }),
+                '日誌工廠型別錯': () => build({ ...fresh, logFactory: 5 }),
+                '集合設定不合': () => build({ ...fresh, lmdb: 'x' }),
+                '錨點不存在': () => build({ ...fresh, stageOpts: { extract: { tap: { nope: { after: [a] } } } } }),
+                '席位無法解析': () => createKnowledgeExtract({ workDir: dirOf(), lock: false, ...fresh, extract: seatBad }),
+            }
+            build({ conceptFold: mark('前') })
+            for (const [name, run] of Object.entries(failing)) {
+                assert.throws(run, name)
+                assert.equal(normalizeConcept('甲'), '前:甲', name)
+            }
+            assert.throws(() => createKnowledgeExtract({ workDir: dirOf(), lock: false, conceptFold: 5, extract: seatBad }), /cfg\.conceptFold 須為/)
+            assert.throws(() => createExtractRuntime({ conceptFold: 'x' }, S0, { relateDomain: {} }), /cfg\.conceptFold 須為/)
+            // 通過者照舊套用,執行期件回傳之折疊即所套用者
+            build(fresh)
+            assert.equal(normalizeConcept('甲'), '後:甲')
+            const last = mark('末')
+            assert.equal(createExtractRuntime({ conceptFold: last }, S0).folds.fold, last)
+            assert.equal(normalizeConcept('甲'), '末:甲')
         })
     })
 

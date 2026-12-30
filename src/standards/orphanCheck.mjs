@@ -224,7 +224,7 @@ export function agreedLabelsOf(d) {
  * need test in nodejs.
  *
  * const r = await runOrphanCheck({ items: [{ key: 'C2', text: '乙' }], notes: ['n1', 'n2'], concept: '黑洞', contentOf, titleOf, buildPrompt, call, seats: { first, second, third } })
- * console.log(r.decisions, r.undecided, r.oversize)
+ * console.log(r.results, r.calls, r.stopped)
  */
 export async function runOrphanCheck(o) {
     const items = isarr(o.items) ? o.items : []

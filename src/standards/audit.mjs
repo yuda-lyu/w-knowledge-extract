@@ -38,7 +38,8 @@ import { ES11, synonymCandidatesOf, synonymDueOf } from './synonymCheck.mjs'
 import { EXTRACT_STANDARDS, EXTRACT_AUDITED_STANDARD_IDS, EXTRACT_AI_STANDARD_IDS } from './registry.mjs'
 import { TERMINAL_SET, unsupportedOf } from '../stores/coreState.mjs'
 import { coreStoreOf } from '../stores/coreStore.mjs'
-import { isPrimaryCore } from '../stores/conceptSelection.mjs'
+import { liveCoresOf } from '../stores/conceptSelection.mjs'
+import { primaryIndexOf } from '../stores/coreIndex.mjs'
 import { extractMaterialOf } from '../stores/noteFacts.mjs'
 import { ES15, CORE_HOLD_OBJECT, HOLD_VOID_HOWS, itemOidOf } from '../stores/extractHolds.mjs'
 import { createContentCache } from '../stores/contentCache.mjs'
@@ -192,8 +193,9 @@ export async function auditExtractStandards(deps, opt = {}) {
         const disputeHolds = wantDispute && allHolds ? disputeHoldSetsOf(allHolds, retryRequestedOf) : new Map()
         const cores = await stores.cores.select()
         const store = coreStoreOf(deps.dirs)
+        const { isPrimary } = primaryIndexOf(liveCoresOf(cores))
         for (const c of cores) {
-            if (!isPrimaryCore(c, cores)) continue
+            if (!isPrimary(c)) continue
             // 四態分流表:可讀者掃(壞檔而上一版救得回者以上一版掃;提煉段下輪即以之修復);其餘記未能判定並載明原因
             const lr = store.loadUsable(c.id)
             if (!lr.readable) {

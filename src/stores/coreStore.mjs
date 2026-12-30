@@ -9,7 +9,7 @@
 // 【寫入次序:正本先、.prev 後】正本寫入失敗者磁碟內容不變;正本已寫即已提交,其後 .prev 寫入失敗者只告警(opt.log)而不算失敗——
 //   先寫 .prev 者,正本改名失敗時兩份皆為現版,唯一之舊版即失。依賴處與各自之行為見 sgud/rule/rulebook_provenance.md。
 // 【讀不到不等於沒有】正本缺或壞而 .prev 暫時讀不到者為 error(下輪再讀),不當成沒有上一版。封存、留副本、手改偵測之前先判檔之有無者亦同
-//   (core/entryExists):判不出即拋,不當成沒有而略過——略過者正本或 .prev 仍在原位卻回報已封存,或手改之 md 未留副本即被覆寫。
+//   (抓取套件之 entryExists):判不出即拋,不當成沒有而略過——略過者正本或 .prev 仍在原位卻回報已封存,或手改之 md 未留副本即被覆寫。
 // 【CAS】管線載入狀態後、寫回之前,若維運工具(regenCore 封存、安裝方之實驗台)動了同一檔,後寫者會蓋掉對方;
 //   寫前重讀磁碟上之寫入序號(rev),與載入時不同即中止——不需改維運工具之呼叫介面,亦涵蓋「鎖被停用之第二實例」。
 //   比 rev 不比 version:只落帳(略過、逾限標已用)之寫入不升知識版本,比 version 會看不見。
@@ -19,8 +19,7 @@
 import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
-import { oneline, sha1, writeFileAtomic } from '../core/capturePackage.mjs'
-import { entryExists } from '../core/entryExists.mjs'
+import { entryExists, oneline, sha1, writeFileAtomic } from '../core/capturePackage.mjs'
 import { lineLogOf, wellFormedOf } from '../core/textSafe.mjs'
 import { uniquePathOf } from '../core/uniquePath.mjs'
 import { normalizeState, FOREIGN_STATE_CODE } from './coreState.mjs'
@@ -67,9 +66,13 @@ export function coreStateDirOf(dirs) {
  * @param {Object} dirs 輸入每輪依賴之 dirs(取 state)
  * @returns {Object} 回傳 { prev, archive, manual, dirty }
  * @example
- * need test in nodejs.
- *
- * const aux = coreAuxDirs(dirs)
+ * console.log(Object.entries(coreAuxDirs(dirs)).map(([k, d]) => [k, path.basename(d)]))
+ * // => [
+ * //     [ 'prev', 'prev' ],
+ * //     [ 'archive', 'archive' ],
+ * //     [ 'manual', 'manual' ],
+ * //     [ 'dirty', 'dirty' ]
+ * //   ]
  */
 export function coreAuxDirs(dirs) {
     const base = path.join(dirs.state, 'core')
@@ -84,10 +87,9 @@ export function coreAuxDirs(dirs) {
  * @param {Object} [o={}] 輸入 { log? }(同 createCoreStore)
  * @returns {Object} 回傳 createCoreStore 之存取器
  * @example
- * need test in nodejs.
- *
  * const store = coreStoreOf(dirs)
- * const { state } = await store.loadUsable(coreId)
+ * console.log(store.loadUsable('c1').status)
+ * // => missing
  */
 export function coreStoreOf(dirs, o = {}) {
     const aux = coreAuxDirs(dirs)
@@ -133,10 +135,10 @@ export function mdHashOf(text) {
  * @returns {Object} 回傳 { dir, prevDir, fileOf, prevOf, load, loadUsable, loadPrev, diskRev, save, quarantine, archive, snapshot, guardManualEdit }
  * @throws {Error} opt.dir 非有效字串時拋出
  * @example
- * need test in nodejs.
- *
- * const store = createCoreStore({ dir: `${workDir}/state/core` })
- * await store.save(coreId, state, { expectRev: null })
+ * const store = createCoreStore({ dir: dirs.coreState })
+ * const saved = store.save('c1', { ...emptyState(), concept: '黑洞', scope: 'concept' }, { expectRev: null })
+ * console.log(saved.rev, store.load('c1').status, store.load('c1').state.concept)
+ * // => 1 ok 黑洞
  */
 export function createCoreStore(opt) {
     if (!isestr(opt?.dir)) throw new Error('createCoreStore 需要 dir（狀態檔目錄）')

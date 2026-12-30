@@ -42,9 +42,11 @@ import { noteTitleFnOf } from '../stores/noteFacts.mjs'
  * @param {Object} o 輸入 { state, pend(pendingReviewOps 之產物), concept, scope?, batch:[{ code, id, digest }], domain }
  * @returns {Object} 回傳 { ops(送終審之操作,裁決之 i 即此序), prompt }
  * @example
- * need test in nodejs.
- *
- * const prompt = pendingReviewPromptOf({ state, pend: pendingReviewOps(state), concept: '黑洞', batch, domain })
+ * const { state: s } = coreStateOf({ claims: [{ text: '甲', sources: ['n-a'] }] })
+ * const { state } = queuePendingReview(s, [{ resolved: { op: 'retract', id: 'C1', reason: '出處撤稿' } }], { reason: '終審漏裁決' })
+ * const { ops, prompt } = pendingReviewPromptOf({ state, pend: pendingReviewOps(state), concept: '黑洞', batch: [{ code: 'N1', id: 'n-a', digest: '【N1】黑洞之觀測' }], domain: createExtractDomain({}) })
+ * console.log(ops.map((op) => [op.op, op.id]), prompt.includes('【N1】黑洞之觀測'))
+ * // => [ [ 'retract', 'C1' ] ] true
  */
 export function pendingReviewPromptOf(o) {
     const { state, pend, concept, domain } = o

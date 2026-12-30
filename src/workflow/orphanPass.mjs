@@ -49,7 +49,7 @@ import { extractStatInit } from '../logContract.mjs'
  * need test in nodejs.
  *
  * const r = await runOrphanPass({ state, concept: '黑洞', ids: ['C2'], domain, seats: { first, second, third }, ai })
- * console.log(r.decided, r.retry)
+ * console.log(r.checks, r.retry)
  */
 export async function runOrphanPass(o) {
     const { state, concept, domain, seats, ai } = o

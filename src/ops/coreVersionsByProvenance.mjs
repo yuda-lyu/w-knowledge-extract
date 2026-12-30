@@ -2,6 +2,8 @@
 //
 // 【資料來源】各核心狀態檔之 changelog 每筆之 produced(core/producedChain;stage 為 extract、regen-core、rollback)——真理源為狀態檔,不讀 md。
 //   舊記錄(無 produced 之 changelog 筆)不出現在結果(不回填);被回退而封存之版本不在現行狀態檔,故不出現。
+// 【狀態檔不可用者拋】讀不到、毀損而無上一版、非本格式版本者,其版本是否合於條件無從得知:列出該等核心而拋,不略過——選件之後接的是撤出,
+//   名單少列即漏撤而看不出來。沒有狀態檔者(連上一版亦無)沒有版本可列,不拋。
 // 【條件】皆為「且」:stamp(輪次 stamp;null＝輪次外之手動操作)、stage、provider／seat(多步產出者比對 steps,同一步須同時合 provider 與 seat;單一形〔如回退之 null／null〕
 //   比對其頂層 seat／provider)、since／until(比對 produced.at;含界)。未給之條件不限。
 // 【條件之檢測】給了而無效者拒收(拋錯,先於讀集合),不改用預設:非一般物件(承自原型之條件不入未知鍵之檢查)、未知之鍵(誤拼)、型別不符、空字串、時刻不可解析、起晚於迄皆然——丟掉一個條件
@@ -19,6 +21,9 @@ import { EXTRACT_API_HINT } from '../stores/extractHolds.mjs'
 
 /** opt 之可用鍵 */
 const OPT_KEYS = Object.freeze(['dirs', 'stamp', 'stage', 'provider', 'seat', 'since', 'until'])
+
+/** 訊息至多列出之不可用核心數(其餘以總數表示) */
+const UNUSABLE_SHOWN = 5
 
 /**
  * 等值條件之檢核:非空字串或 null(null 選「該欄為 null」者);num 為 true 者(席號)另收有限數字
@@ -63,7 +68,8 @@ function msOf(v, name) {
  * @returns {Promise} 回傳 Promise，resolve 回傳 [{ concept, version, produced }](依概念、版本排序;無 produced 之舊記錄不出現;給 since／until 時
  *   produced.at 非帶時差之舊值不符)
  * @throws {Error} stores 缺 cores.select、opt 非一般物件、含未知之鍵、opt.dirs 缺 core／state、stamp／stage／provider 非非空字串或 null、seat 非有限數字、非空字串或 null、
- *   since／until 不合(非帶時差之時刻字串、毫秒數或 Date)或 since 晚於 until 時拋出;皆先於讀集合
+ *   since／until 不合(非帶時差之時刻字串、毫秒數或 Date)或 since 晚於 until 時拋出;皆先於讀集合。
+ *   任一核心之狀態檔讀不到、毀損而無上一版或非本格式版本時拋出(訊息載核心 id 與原因)
  * @example
  * need test in nodejs.
  *
@@ -111,13 +117,19 @@ export async function coreVersionsByProvenance(stores, opt = {}) {
     }
 
     const out = []
+    const unusable = []
     for (const rec of liveCoresOf(await stores.cores.select())) {
-        const r = store.load(rec.id)
-        if (r.status !== 'ok' && r.status !== 'recovered') continue
+        const r = store.loadUsable(rec.id)
+        if (r.status === 'missing') continue
+        if (!r.readable) {
+            unusable.push(`${rec.id}（${r.why}）`)
+            continue
+        }
         for (const c of Array.isArray(r.state.changelog) ? r.state.changelog : []) {
             if (match(c?.produced)) out.push({ concept: r.state.concept, version: c.version, produced: c.produced })
         }
     }
+    if (unusable.length) throw new Error(`coreVersionsByProvenance：${unusable.length} 個核心之狀態檔不可用，其版本是否合於條件無從得知：${unusable.slice(0, UNUSABLE_SHOWN).join('、')}`)
     return out.sort((a, b) => cmp(a.concept, b.concept) || a.version - b.version)
 }
 

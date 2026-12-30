@@ -288,7 +288,7 @@ A general-purpose pipeline for knowledge extraction: building per-concept core k
 | coreFixOf | state, [ctx] | 核心之存量確定性處置 |
 | conflictGoneOf | s, o | 衝突已不成立(關聯段重評之撤銷／降級;帳驅動,事件為關聯套件之衝突事件帳 readConflictEvents,經 core/relatePackage): |
 | recheckItemsOf | s, o | 重審項(純判定):changed(被引用之存活出處內容已變)、conflict(衝突邊觸及被引用之存活出處而未見過)、conflictGone(見 conflictGoneOf;給 conflictEvents 才判)、 |
-| pickRecheck | items, slots, [o] | 本批之重審筆記(至多 slots 篇,同一篇之多項併為一篇):changed 先、conflictGone 次之、relationChanged／conflictReason(關聯變更,ES10)再次、 |
+| pickRecheck | items, slots, [o] | 本批之重審筆記(至多 slots 篇,同一篇之多項併為一篇):changed 先、conflictGone 次之、relationChanged、conflictReason(關聯變更,ES10)再次、 |
 | recheckDue | items, o | 僅重審 pass 是否到期:有立即到期之理由(URGENT_RECHECK_REASONS);或湊批之理由(conflict、partner)之篇數 ≥ 門檻; |
 | edgeSigOf | e | 邊之簽章(型別＋理由雜湊;差分用) |
 | edgeSnapshotOf | edges, at, [swaps] | 邊庫快照(寫檔之內容) |
@@ -343,9 +343,9 @@ A general-purpose pipeline for knowledge extraction: building per-concept core k
 | applyWithInvariants | state, ops, applyCtx, [o] | 套用＋尾端寫入＋不變式;違反者逐條剔除後重套 |
 | remapRefs | op, map | 操作內之 '@ref' 改寫(含 sides／sides_add 之 claims 與文字中之〔@ref〕) |
 | prefixCandidate | delta, seat, [state] | 候選加席位前綴:每條操作給穩定 id(a{席}_{n})、ref 改為 a{席}_{ref}、引用同步改寫;skipped 與衝突去向之宣告(conflicts,檢定標準 ES5)標席位。 |
-| trialApply | state, ops, ctx | 試套:以 applyDelta 套於複本(不落盤),標出會被拒收之操作(_trial＝理由) |
+| trialApply | state, ops, ctx | 試套:以 applyDelta 套於複本(不落盤),標出會被拒收之操作(_trial＝理由,_trialKind＝型別碼) |
 | voteOps | cands | 跨候選計票:每條操作之支持席位(以實際成交 provider 去重) |
-| programUnion | cands, votes | 程式聯集(整合失敗之降級):保留全部未被試套拒收之操作,相似者合為一條(取票多、文字長者為代表,出處取聯集),每條附 _via |
+| programUnion | cands, votes | 程式聯集(整合失敗之降級):保留全部未被試套拒收之操作,相似者合為一條(取票多、文字長者為代表,出處取聯集;代表缺選填目標欄位〔claim、by〕 |
 | refAliasOf | ops, defs | 整合員對同差量 ref 之改名表(候選 ref → 輸出 ref):候選定義操作(帶 ref)之承接者(輸出中同操作種類、_via 含其 _oid 之第一條)帶 ref 且名不同者入表—— |
 | validateVia | ops, byOid | 驗證整合者之輸出:每條須以 via 指回候選操作;操作種類須同所引候選之一;改狀態類之目標須同所引候選(目標為同差量 ref〔'@名'〕且整合員已改名者, |
 | droppedMajority | cands, votes, integrated | 「多數支持卻未被整合收入」之操作(交審計) |
@@ -732,11 +732,11 @@ console.log(report.ok, report.summaryFile) //核心 md 寫入 d:/my-kb/knowledge
 | 資料 | `data.vocab`(見 §6) | 中立之預設詞彙 |
 | 提示詞 | `prompts.<17 鍵>`(見 §7) | 內建通用提示詞與規則表 |
 | domain | `domains.extract`(整組置換;見 §7) | 內建工廠 `createExtractDomain` |
-| 子階段 | `stageOpts.extract`(動作鏈之 `tap`、子階段之 opt;契約欄位 `enabled:false` 停用、`when(ctx)` 條件執行——停用者 report 為 `{ detail:{ disabled:true } }`)或 `stages`(整組自訂,與 `stageOpts` 擇一) | 內建之提煉子階段 |
+| 子階段 | `stageOpts.extract`(動作鏈之 `tap`、子階段之 opt;契約欄位 `enabled:false` 停用、`when(ctx)` 條件執行——停用者 report 為 `{ detail:{ disabled:true } }`)或 `stages`(整組自訂,與 `stageOpts` 擇一)。`stageOpts.extract` 不收 `domain`(給了即拋):改給 `domains.extract`,管線與 `info()`、符合度掃描、維運函數才用同一份 | 內建之提煉子階段 |
 | AI | `aiAdapter`(整組置換;須具工作流入口)、`aiOptions`(內建調度層之建構選項:`providerPick`、`exes`、`persistStore`、`usageCounter`;抓取套件之 `AI_OPTIONS_KEYS`)、`envFile`、`aiWorkspace` | 內建調度層(抓取套件之 `createAiAdapter`,開工作流入口) |
 | 儲存 | `lmdb`:`WOrm`、`path`、`db`、`cls`(集合名);`holds`、`checks`(必開)、`docs`(選開) | w-orm-lmdb、`<workDir>/db`、`'knowledge'` |
 | 時間與鎖 | `scheduleLimitMin`、`deadlineMs`、`lockStaleMs`、`lock` | 預算 50 分、鎖 `<dirs.tmp>/run.lock` |
-| 其他 | `conceptFold`(概念鍵之繁簡折疊;與抓取、摘要、關聯套件同一單例)、`netGuard`(本機網路判斷;未給或 `null` 不判斷,見 §8)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
+| 其他 | `conceptFold`(概念鍵之繁簡折疊;與抓取、摘要、關聯套件同一單例——同一行程只有一組,後建構者之設定對先前之實例同樣生效,§19)、`netGuard`(本機網路判斷;未給或 `null` 不判斷,見 §8)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
 
 可用鍵之全集在 `createKnowledgeExtract.mjs` 之 `CFG_KEYS`、`DATA_KEYS`、`PROMPT_KEYS`、`COLLECTION_KEYS`。
 
@@ -892,7 +892,7 @@ const rt = createExtractRuntime(cfg, settings, {
 |---|---|
 | 改某一環之行為 | `cfg.stageOpts.extract.tap`:動作鏈之錨點 before／after／replace(`loadState`、`selectNotes`、`pass`、`renderState`、`persistState`);錨點對不上者建構期即拋 |
 | 換掉整條管線 | `cfg.stages` 給 `[{ name, run(ctx) }]`(與 `stageOpts` 擇一);可用匯出之子階段工廠 `stageExtract` 與各錨點之 `mw*` 自組,依賴一律走 `ctx.deps` |
-| 他總組裝共用提煉件 | `createExtractRuntime`(§9);物件 `createExtractObject(opt)`(子階段之 opt 與總組裝之 `stageOpts` 同形;平鋪之 opts 只給 extract 子階段) |
+| 他總組裝共用提煉件 | `createExtractRuntime`(§9);物件 `createExtractObject(opt)`(子階段之 opt 與總組裝之 `stageOpts` 同形,另可給 `domain`;平鋪之 opts 只給 extract 子階段) |
 | 核心 md 之版型 | `domains.extract.renderState`(整組 domain;機制鍵由提煉段寫);分身轉址頁之本文 `domains.extract.renderTwinRedirect` |
 | 換儲存 | `cfg.lmdb.WOrm` 給相容之 ORM 建構函數 |
 | 收尾通知／巡檢 | `cfg.afterRun({ report, summaryFile, log, deps })`(管線之外、摘要之後;失敗只記 WARN) |
@@ -952,8 +952,10 @@ const rt = createExtractRuntime(cfg, settings, {
 | `coreVersionsByProvenance` 之 `since`／`until`(另收毫秒數與 `Date`) | 不限(`undefined`／`null`) | `Error`;`since` 晚於 `until` 亦拋;已存之 `produced.at` 不帶時差(手改之舊值)者,有時刻條件時不符 |
 | `extractHoldDeadlineOf` 之 `nowIso` | 必給 | `RangeError` |
 | `cfg.clock` 之 `iso8()` 回傳值 | 依 `timeZone` 建立 | 建構期 `Error`(`invalid cfg.clock.iso8()`) |
-| `rollbackCore` 之 `clock.iso8()`(寫入時刻,產出鏈格式 `±hh:mm`、不收 `Z` 與毫秒) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);任何寫入前(不留封存複本、不回退;`dryRun` 不取時刻) |
-| `regenCore` 之 `clock.iso8()`、`reviveClaims` 之 `deps.clock.iso8()`(寫入時刻) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);任何寫入前(不記意圖、不結案;`regenCore` 之 `dryRun` 不取時刻) |
+| `rollbackCore` 之 `clock.iso8()`(寫入時刻,產出鏈格式 `±hh:mm`、不收 `Z` 與毫秒) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);先於取鎖,故執行鎖被持有時亦拋(不留封存複本、不回退;`dryRun` 不取、不驗) |
+| `regenCore` 之 `clock.iso8()`、`reviveClaims` 之 `deps.clock.iso8()`(寫入時刻) | 未給 `clock` 者依預設時區建立 | `Error`(含回 `null`／`undefined`);先於取鎖,故執行鎖被持有時亦拋(不記意圖、不結案;`regenCore` 之 `dryRun` 不取、不驗) |
+
+上列三個維運函數另驗時鐘之 `stamp8()`(封存檔名所用之時戳):不能作單一檔名或逾 64 字者,先於取鎖拋 `invalid opt.clock.stamp8(): …`(`reviveClaims` 為 `deps.clock.stamp8()`),給了 `opt.stamp` 者亦驗。`dryRun` 不驗;`regenCore` 之預演未給 `opt.stamp` 而時鐘取不到可用之時戳者,`plan.stamp` 為空字串。
 
 自行直接組子階段(不經 `createKnowledgeExtract`)或給維運件自備時鐘者,`iso8()` 亦須帶時差(`genClockTZ` 之產物即是)。只寫入、不解讀之時刻(`requestRebaseline` 之 `at`〔須為非空字串〕、`applyCoreStockFix` 已給 `opt.at` 時核心寫入器另取之時鐘值)不檢格式。`opt.at` 為 `Z` 或毫秒寫法時,`changelog` 之 `produced.at` 取本機現在(產出鏈格式不收 `Z`、毫秒),帳列與待判仍記給定值。
 
@@ -963,7 +965,7 @@ const rt = createExtractRuntime(cfg, settings, {
 | `requestRebaseline(dirs, at, ids, { by })`、`rebaselineIdsOf(dirs, { onError, stamp })` | 是／否 | 指示下一輪以現值重設內容基準(大量格式變動而非內容修訂時;內容變更守門所指;`ids` 為筆記 id 之字串陣列,無效即拋);讀名單(壞檔回 [] 並回報;給 `stamp` 者並隔離壞檔,不給只回報、不改檔) |
 | `regenCore(stores, concept, { dirs, lockFile, staleMs, stamp, by, clock, dryRun })`、`listCores(stores)` | 是 | 打掉重練一個核心(刪核心記錄、封存狀態與 md、結案其未結待判並記重練意圖〔管線下一輪開工時清其失敗帳與影響留待〕——`stores.holds` 必給;下一輪以現有筆記從頭重練,筆記與其 `extractedAt` 不動;`lockFile` 給了即取鎖〔`staleMs` 為持鎖者未宣告陳舊期限時所用;釋放失敗者 `messages` 末項寫明「釋放執行鎖失敗」,`ok` 不變;執行中拋錯而釋放亦失敗者,改拋一個新錯誤:訊息為原錯誤之訊息加該說明,`cause` 為原錯誤,`code` 同原錯誤〕;`dryRun` 只回將封存之檔、將刪之記錄與將結案之待判,不寫;回傳之 `coreId` 為所重練之核心(同概念有兩個以上之核心時據以辨認,預演亦帶);中斷者重跑即續作原核心,封存沿用意圖所載之時戳(不能作檔名者改用新時戳並於 `messages` 寫明);同概念之前次重練已完成而管線尚未消化者不動任何核心,回 `{ ok: true, alreadyDone: true, coreId, archived: [], holdsResolved: [] }`,`dryRun` 亦同——要重練同名之另一個核心,待管線下一輪之後再執行;狀態檔、上一版或 md 之有無讀不到時拋出;`stamp` 須為單一檔名、至多 64 字;決定處理範圍、停止條件、批量與寫入目標之選項給了而無效即拋(先於任何讀寫;見「Breaking changes」))／列出核心 |
 | `rollbackCore(stores, concept, { dirs, domain, toVersion, lockFile, staleMs, stamp, by, clock, dryRun })` | 是 | 令一個核心回退至較早之版本(**只能回到上一份狀態 `.prev` 之版本**,即緊接於升版之後之前一版;不是者回 `{ ok:false, refused }`——`no-core`、`state-unreadable`、`no-prev`、`to-version-invalid`、`to-version-not-lower`、`version-unavailable`、`prev-mismatch`、`rollback-unfinished`,不改任何東西)。被回退之版本先封存為狀態檔複本(`<state>/core/archive/<id>.state.json.rollback-<時戳>`);寫回 `.prev` 之內容並於 `changelog` 記一筆 `mode:'rollback'`(其 `produced.stage` 為 `rollback`、不呼叫 AI 故 `seat`／`provider` 同時 `null`、輪次外故 `stamp` 為 `null`);md 與核心記錄重渲染(須給 `domain`＝管線所用者,如 `flow.info().domains.extract`;回退後之 md 與該版當時之 md 逐位元組相同);該核心之未結待判結案(同 `regenCore`)。被回退之版本所消化之筆記回到未消化,下一輪依既有選篇規則重新處理。讀集合、組 md 失敗者於任何寫入前拋出;狀態寫入之後才中斷者(記錄或待判寫不進),以同一概念重跑即續作——重渲染、結案其餘待判,不再封存、不再寫沿革。同概念有兩個以上之核心時,未完成之回退先於主核心(有多個取回退時刻最新者);此時所給之 `toVersion` 不是前次所退回之版本者,以 `rollback-unfinished` 拒絕。判定或續作所需之資料(狀態、投影標記、待判、筆記、md)讀不到者以 `state-unreadable` 拒絕。**已完成之回退不留記號**:同一指令再送一次是一次新的回退,對象為當時之主核心;同概念有兩個以上之核心時,先以 `dryRun` 看 `coreId`。`toVersion` 收數字字串;`stamp` 同 `regenCore`。`stores.holds` 必給;`lockFile`(含釋放失敗之回報)／`dryRun` 同 `regenCore` |
-| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界;字串須帶時差,另收毫秒數與 `Date`);無 `produced` 之舊記錄不出現。條件給了而無效即拋(先於讀集合):第二參數非一般物件、不認得之鍵、`stamp`／`stage`／`provider` 非非空字串或 `null`、`seat` 非有限數字、非空字串或 `null`、時刻不合、`since` 晚於 `until`。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
+| `coreVersionsByProvenance(stores, { dirs, stamp, stage, provider, seat, since, until })` | 否 | 依產出鏈取核心版本(純讀):回 `[{ concept, version, produced }]`;條件皆「且」,多步產出者之 `provider`／`seat` 比對各 `steps`(兩者並給時須同一步),`since`／`until` 比對 `produced.at`(含界;字串須帶時差,另收毫秒數與 `Date`);無 `produced` 之舊記錄不出現。條件給了而無效即拋(先於讀集合):第二參數非一般物件、不認得之鍵、`stamp`／`stage`／`provider` 非非空字串或 `null`、`seat` 非有限數字、非空字串或 `null`、時刻不合、`since` 晚於 `until`。任一核心之狀態檔讀不到、毀損而無上一版或非本格式版本者亦拋(載核心 id 與原因),不略過。選件之後之重處理或撤出走既有路徑(重審、`regenCore`、`rollbackCore`) |
 | `reviveClaims(deps, { core, ids, by, ruling, stamp, lockFile, staleMs })` | 是 | 還原可還原之撤回(存量覆核之「覆核無出處支持」、失撐之「出處已撤他篇無支持」)——使用者複核後裁示主張成立時;結案相關待判、寫檢核紀錄(使用者裁示)、記沿革;`changelog` 該筆(`mode: 'revive'`)帶 `produced`(`stage: 'standards-fix'`、`seat`／`provider` 為 `null`),`stamp` 由 `opt.stamp` 給(輪次內之呼叫者給 `ctx.stamp`,未給＝`null`;不合式即拋、未寫入);`lockFile`(`staleMs`)給了即取鎖,釋放失敗者 `errors` 末項為 `{ id: '', why }`(「釋放執行鎖失敗」;`ok` 不變),執行中拋錯而釋放亦失敗者同 `regenCore`。讀待判失敗者於任何寫入前拋出;狀態寫入之後才中斷者,重跑即補投影並結案待判(`resumed` 列出已還原者);登錄時刻無法比較,或登錄與裁示紀錄任一方缺受檢雜湊之待判維持未結,於 `errors` 寫明件數。deps:`{ stores:{ notes, cores, holds, checks }, dirs, domain, clock?, log?, locale? }` |
 | `planCoreStockFix(deps, { stds, ids, limit, material, at })` → `applyCoreStockFix(deps, plan, { material, at, stamp, ledgerFile, onRow })` → `verifyCoreStockChain(deps, rows)`;`rollbackCoreStockFix(deps, rows, { at, ledgerFile, acceptCurrent })`(回退＝撤銷:核心之版次仍＝處置後者才寫回,其後被改寫者報 `conflicts`、不覆寫;`acceptCurrent` 記取代列)、`readCoreStockLedger(file, { since, at, allowBad })` | apply／rollback 時 | 核心之存量處置(預演 → 套用 → 回驗;回退逐列;`stds`、`ids` 之空陣列為一項都不選):可確定性修正者修正並記處置帳(抓取套件之帳協定,四工作與宿主同一本帳;讀帳遇無法解析之列即拒,`allowBad` 才略過;失敗之件逐件隔離、記 `{ id, object, error }`;升版者之 `changelog` 該筆〔`mode: 'stock-fix'`〕帶 `produced`〔`stage: 'standards-fix'`、`seat`／`provider` 為 `null`〕,`stamp` 由 `opt.stamp` 給〔未給＝`null`;不合式即拋、未寫入未記帳〕),修不了者一核心一標準登錄使用者待判(登錄前以現值重驗;狀態檔讀不到者不登錄,列 `errors`);帳列先記後寫,未落地者附作廢列〔`voided: 'write-failed'`,或行程中斷者於下次處置同一核心時附 `voided: 'interrupted'`〕,寫入失敗而狀態又讀不到者不作廢、列 `errors`,重跑時判定;`onRow` 拋錯列 `errors`、不影響處置;回驗之 `problems` 含核心記錄查無、md 不存在或讀不到者;回退時內容已是處置前者,先補未完成之投影才記回退列;`coreFixOf(state, ctx)` 為單一核心之修正(`ctx.produced` 選給);`edgeSeenSyncOf(dirs)` 掛於關聯之邊存量處置(邊庫快照同步;每換一條邊即寫回,並於快照之 `swaps` 記下換過之值,關聯之處置中止後以同一計畫重跑即接續) |
 | `auditExtractStandards(deps, opt)` | 否 | 符合度掃描(§14);`only: []` 為一項都不選;決定處理範圍、停止條件、批量與寫入目標之選項給了而無效即拋(先於任何讀寫;見「Breaking changes」) |
@@ -1056,7 +1058,7 @@ node src/bench/cli.mjs [--role <角色 id|all>] [--lang <語言代碼>] [--model
 - 刻意不列者(設定問題之提示:重設基準之名單檔不可讀、筆記找不到預設章節)即當未知警告呈現。
 - `EXTRACT_LOG_PARSE`:執行摘要缺時之退路(段落完成行之概念數、更新之核心數、AI 次數;逐棒成交之棒與供應者;衝突交關聯段核對之條數)。
 - `EXTRACT_REPORT_KEYS`:段名、子階段鍵、統計鍵、detail 之鍵全集(含條件鍵 `backlog`、`disabled`、`skippedForBudget`)。
-- **拒收型別碼**(`REJECT_KINDS`,`core/rejectKinds`):拒收、擋下、剔除、存疑之每個判定分支有一個穩定之型別碼(kebab-case,只在組內唯一),日誌行與 `detail` 取自同一常數。`detail` 之 `opsRejectedBy`(＝`opsRejected`)、`integrateRejectedBy`(＝`integrateRejected`,整合輸出之驗證拒收之總數亦為本輪新增)、`guardBy`(＝`guardRejected`)、`reviseBlockedBy`(＝`patchBlocked`)、`acceptDroppedBy`(＝`opsDropped`)、`doubtedBy`(＝`opsDoubted`)記 `{ 型別碼: 計數 }`,各鍵之和等於該組之總數;無拒收之輪為 `{}`。對應之 INFO 行加同一碼(標記 `〔碼〕`,正則 `REJECT_TAG_RE`):`提煉整合拒收[概念]〔碼〕：…`、`提煉守門[概念]〔碼〕：…`、`提煉修訂擋下[概念]〔碼〕：…`(碼在概念名之後、冒號之前);`提煉拒收[概念]：〔碼〕理由×n`、`提煉終審剔除[概念]：〔碼〕理由×n`、`提煉終審存疑[概念]：…（〔碼〕理由：說明）`(碼在每項理由之前);其餘字樣不變。未登記或漏標者歸 `unclassified`(正常為 0)。巡檢據 `detail` 與 `REJECT_KINDS` 立判準,不必以正則解理由字串。
+- **拒收型別碼**(`REJECT_KINDS`,`core/rejectKinds`):拒收、擋下、剔除、存疑之每個判定分支有一個穩定之型別碼(kebab-case,只在組內唯一),日誌行與 `detail` 取自同一常數。`detail` 之 `opsRejectedBy`(＝`opsRejected`)、`integrateRejectedBy`(＝`integrateRejected`,整合輸出之驗證拒收之總數亦為本輪新增)、`guardBy`(＝`guardRejected`)、`reviseBlockedBy`(＝`patchBlocked`)、`acceptDroppedBy`(＝`opsDropped`)、`doubtedBy`(＝`opsDoubted`)記 `{ 型別碼: 計數 }`,各鍵之和等於該組之總數;無拒收之輪為 `{}`。`integrateRestored` 為整合員漏寫選填之目標(參數之 `claim`、取代之 `by`)而依所引候選補回之操作數:操作照收,不計入 `integrateRejected`,逐條記 INFO `提煉整合補回[概念]：<操作> 之 <欄>＝<值>（整合員未給，依所引候選）`;整合輸出中不成形(非物件)而丟棄者亦不計入 `integrateRejected`。對應之 INFO 行加同一碼(標記 `〔碼〕`,正則 `REJECT_TAG_RE`):`提煉整合拒收[概念]〔碼〕：…`、`提煉守門[概念]〔碼〕：…`、`提煉修訂擋下[概念]〔碼〕：…`(碼在概念名之後、冒號之前);`提煉拒收[概念]：〔碼〕理由×n`、`提煉終審剔除[概念]：〔碼〕理由×n`、`提煉終審存疑[概念]：…（〔碼〕理由：說明）`(碼在每項理由之前);其餘字樣不變。未登記或漏標者歸 `unclassified`(正常為 0)。巡檢據 `detail` 與 `REJECT_KINDS` 立判準,不必以正則解理由字串。
 
 以原始碼之全部 WARN／ERROR 發出點之歸類與真實執行之日誌、report 驗證(`unit-extract-log-contract`)。
 
@@ -1080,6 +1082,8 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 選項與驗形 | `unit-extract-{options,shape}` | 各入口之選項與必要參數給了而無效、不認得之鍵、空陣列、檔名時戳;狀態檔每一欄位之型別 |
 | 值之讀取 | `unit-extract-values` | 模型所給之編號收數字字串、時刻換成毫秒再比、內部參數無效時用預設、操作與欄位須為一般物件;狀態檔首之 BOM、同一時戳之副本不互相覆寫 |
 | 外來文字 | `unit-extract-textsafe` | 外來文字之共用處置;提示詞與 md 之每一個文字葉逐一代入含換行、區塊語法之值;日誌、截字、插值、清單項目、frontmatter、集合寫入六類站點之全集(盤點工具 `test/tools/textSites.mjs`) |
+| 大量核心 | `unit-extract-index` | 主核心、觸及之衝突邊與同義候選改由一輪一次之索引取得:與逐筆比對全部者之結果相同,計算次數與核心數成比例 |
+| JSDoc 之範例 | `unit-extract-examples` | 可實跑之範例逐則執行並比對 `// =>`;標記 `need test in nodejs.` 者(須 AI 或集合)驗語法與所讀欄位,其檔與則數為固定清單(工具 `test/tools/jsdocExamples.mjs`) |
 | 模組之直接案 | `unit-extract-direct` | 文字相似度、候選之投票與聯集、操作之分類與文字欄、回覆之形狀檢核、提示詞四件、內容雜湊、重審理由 |
 | domain 與提示詞 | `unit-extract-{domain,prompts,golden,render,rules}` | domain 之成員與覆寫、17 鍵之提示詞、逐字契約(golden;中立基準之重產工具)、版型、規則表 |
 | 檢定標準 | `unit-extract-{standards,opstandards,registry,audit,stockfix,support,orphan,dispute,synonym,irreversible}` | 各標準之純函數與入口、登記、符合度掃描、存量處置、各判定小組;不可逆操作之涵蓋表(撤銷與重新收件兩契約) |
@@ -1153,14 +1157,38 @@ createKnowledgeExtract({
 - **工作流類第二批為結構合規**:起草、修訂、整併、本質之謂詞只驗程式可判之性質;內容是否抓到要點、精簡是否忠實不可由程式判定。
 - **管線層之「逾時間預算」只在多工作之管線出現**:提煉為末段,前段耗盡整輪預算時管線不開工提煉段;獨立組裝之提煉段自身以 `minRemainingMs` 守門(INFO)。
 - **刻意之差(設計,非缺陷)**:單份候選仍過 `_trial` 試套之濾;待審裁決經與終審同一份驗證(目標以現狀重分類);`ops` 之還原撤回與確定性修正不過守門(過不變式);整併／本質之終審失敗整份不套;專步之席位預算不走 `drafters` 鏈;ES8 一案一頁;評分單席不遞補、逐案兩回;派生快取重建;影響帳之重放可有重複列;`perRun` 之單位(爭議＝項、存量＝項、失撐＝項、同義＝對);待判期限 30 天;`renderTwinRedirect` 為選填(整組置換之 domain 可缺則用內建版型);`export *` 之公開面。
+- **同一行程只能有一組概念鍵折疊設定(`conceptFold`)**:概念鍵之折疊為行程共用(抓取、摘要、關聯套件亦同一份)。同一行程內建立多個實例時,後建構者之設定對先前之實例同樣生效,同一概念在先前實例所算之鍵隨之改變,可能對不上已存之核心;`cfg.conceptFold` 未給者依 `lang` 決定,故語言不同之實例亦在此列。各實例須用不同設定者,分在不同行程執行。建構失敗者不改到既有設定;自訂折疊函數於套用當下自行拋錯者例外。
 - **核心回退只能回到上一份狀態(`.prev`)之版本**:`.prev` 為每次寫入前之上一份,只落帳之寫入(略過、逾限標已用、已見衝突)不升版,故升版後若又有只落帳之寫入,`.prev` 即與現版同版而無從回退(`rollbackCore` 明確拒絕,`refused: 'version-unavailable'`);要回到任意版須每次升版前另存快照(未做)。回退不清失敗帳與影響留待。
-- **產出鏈 `produced` 只記 AI 產出之版本**:存量處置、撤出處／恢復、還原撤回等無 AI 之寫入不帶(規格之 stage 列舉只有 `extract`、`regen-core`、`rollback`);整條遞補鏈皆敗之呼叫不入 `steps`／`failures`;`regen-core` 只標重練後新核心之第一版(其後之版本為 `extract`);經 dist(UMD)取用時內建評比題組不隨包,`promptFp` 省略(其餘照寫)。
+- **產出鏈 `produced` 之 `steps` 只記實際成交之 AI 呼叫**:不呼叫 AI 之寫入(存量處置、撤出處／恢復、還原撤回)同樣帶 `produced`,而為單一形——`stage` 為 `standards-fix`,`seat`／`provider` 同時 `null`,沒有 `steps`、`failures`、`promptFp`;核心回退同形,`stage` 為 `rollback`。有 AI 呼叫者之 `stage` 為 `extract` 或 `regen-core`。整條遞補鏈皆敗之呼叫不入 `steps`／`failures`;`regen-core` 只標重練後新核心之第一版(其後之版本為 `extract`);經 dist(UMD)取用時內建評比題組不隨包,`promptFp` 省略(其餘照寫)。
 - **拒收型別碼只涵蓋六組**:`提煉守門（終審後）`、`提煉終審擋下`、`提煉終審裁決無效`、`提煉未達檢定標準`、`提煉超限`／`提煉檢定標準`、`提煉不變式剔除` 等拒收類日誌行未帶型別碼、無 By 計數(其總數雖有部分既有,但不在六組之內);`dependency-rejected` 為連鎖拒收,其根因之碼在被依附之操作自己之拒收上,兩者各計一次。
 - **已知而未改(改即行為變更,須 A/B 或另案)**:狀態摘要之待審段不可逆清單缺「拆分」(由 `TERMINAL_OPS` 產生即多一詞——提示詞變更);ES3 之存量掃描欄位集未含理由類欄(`statusNote`、沿革說明)而新進閘檢全部文字欄;`checkCore` 對隔離／失撐之參數整條跳過而 `coreFixOf` 照修、ES1 之受檢範圍含已結案而 ES3 不含;`@ref` 之文字欄集於換號(5／4 欄)與 `REF_FIELDS.texts`(9 欄)不同;`standards/holdSettle` 取整包本段環境且 `sweepStaleHolds → env.stateCache → maintainCores` 隱性耦合;專步排程以閉包序列而非表驅動;`domain/prompts` 之匯出函數直接呼叫時須自給 `ctx.kb`。
 
 ---
 
 ## Breaking changes
+
+**整合輸出缺目標、不成形之處置;時鐘先驗再取鎖;`stageOpts.extract.domain` 不收;依產出鏈取版本遇不可用之狀態檔即拋**(晚於 1.0.120)
+
+給有效值、讀得到檔案,且整合員之輸出成形、未漏寫目標者,除下列〈重審筆記之先後〉〈正體標準之網址界線〉與每輪 `detail` 多一個統計欄 `integrateRestored`(無補回者為 0)外,產出與回傳不變。以下各項改為拋錯:
+
+| 對象 | 改前 | 改後 | 使用端該怎麼改 |
+| --- | --- | --- | --- |
+| `createKnowledgeExtract` 之 `cfg.stageOpts.extract.domain` | 只有提煉子階段改用它;`info()`、符合度掃描與取自 `info().domains.extract` 之維運函數仍用另一份,核心以此寫、以彼判 | 建構即拋 `cfg.stageOpts.extract.domain 不可給：…請改給 cfg.domains.extract`(值為 `undefined` 者視同未給) | 整份移到 `cfg.domains.extract`;自組子階段(`stages`、`stageExtract`、`createExtractObject`)之 `opt.domain` 不受影響 |
+| `regenCore`、`rollbackCore`、`reviveClaims` 之自備時鐘(`iso8()`、`stamp8()` 之值不合)與 `reviveClaims` 之 `opt.stamp` 不合 | 取鎖之後才驗:管線執行中即回「持鎖中」,看不出參數有錯 | 取鎖之前即拋,不建立也不改動鎖檔;執行鎖被持有時亦拋。訊息不變 | 時鐘回傳帶時差之時刻與可作檔名之時戳(`genClockTZ` 之產物即是);以「持鎖中」為由重試者,先處理拋出之錯誤 |
+| 同上三函數,時鐘之驗證範圍 | `reviveClaims` 不驗 `stamp8()`,核心 md 有手改而須另存時才用到,其時狀態已寫入;`rollbackCore` 於拒絕(`refused`)或續作時不驗,或收 `Z`、毫秒寫法之 `iso8()` | 只要不是預演即驗:`reviveClaims` 之 `stamp8()` 不能作檔名者拋 `invalid deps.clock.stamp8(): …`;`rollbackCore` 之 `iso8()` 於各路徑一律須為產出鏈之格式(`±hh:mm`、無毫秒) | 同上 |
+| 新核心之 id 與既有狀態檔相撞之判定(`newCoreIdOf`):該狀態檔暫時讀不到(被占用、磁碟錯誤) | 視為未占用,可能配出與既有核心相同之 id | 拋 `提煉：核心 <id> 之狀態檔讀不到（…），無法判定該 id 是否已占用`;管線內為該概念計一次失敗、記 WARN,下一輪重試,其餘概念照做。狀態檔毀損或版本不合者維持改前 | 管線之使用者不必改;直接呼叫 `newCoreIdOf` 者排除後重試 |
+| `coreVersionsByProvenance`:任一核心之狀態檔讀不到、毀損而無上一版,或非本格式版本 | 略過該核心,回傳與訊息皆不告知,名單可能少列 | 拋 `coreVersionsByProvenance：<件數> 個核心之狀態檔不可用，其版本是否合於條件無從得知：<id>（<原因>）…`(至多列 5 個)。沒有狀態檔者照舊不列;由上一版讀得者照列 | 暫時讀不到者重試;毀損者跑一輪管線,由維護段隔離後再取;非本格式版本者移開或還原該檔 |
+| `extractSeatsOf`:席位給了而不合格 | 當成未設而不列 | 拋錯並指出設定路徑;`null` 與未給者照舊不列 | 交已解析之設定(`resolveExtractSettings` 之產物) |
+
+以下不拋錯,而結果與改前不同:
+
+- **`regenCore` 之預演不再受時鐘影響**:`dryRun` 不驗 `clock.stamp8()`(改前不能作檔名即拋,與本文件所載不符)。未給 `opt.stamp` 而時鐘取不到可作檔名之時戳者,`plan.stamp` 為空字串,`messages` 寫明於執行時取;以 `plan.stamp` 組字串者先看是否為空。給了 `opt.stamp` 者照驗。
+- **整合員之輸出皆非物件者改用程式聯集**:整合員回了操作而全部不成形(陣列內是字串、數字等),又未說明略過任何筆記時,以各席候選之程式聯集續行,`degrade` 記「整合輸出皆不成形：改用程式聯集」,同整合全數拒收。改前視為整合員回空清單,本批筆記不被消化而重送。整合員明確回空清單者不變。
+- **整合員漏寫選填之目標者補回**:參數(`param_add`)之 `claim` 與取代(`supersede`)之 `by` 為選填。整合輸出沒寫而所引之候選有寫者,候選所指只有一個時補回,計入 `detail.integrateRestored`(§16);兩個以上時無從判定,以 `target-mismatch` 拒收。改前照收,參數不掛主張、取代不記取代者。程式聯集之代表漏寫者同取同群候選之值。直接呼叫 `validateVia` 者:通過之操作可能多出 `_restored`(所補之欄名)。讀 `detail` 而釘住全部鍵名者加入 `integrateRestored`。
+- **重審筆記之先後**(`pickRecheck`):同一理由內一律依時刻舊到新、再依筆記 id。改前只有衝突與新關聯之夥伴如此,其餘四種理由依輸入之次序,待重審筆記多於每批名額時,選中者隨資料庫回傳之次序而變。使用端不必改;以固定資料釘住選中名單之測試須重產。
+- **正體標準之網址界線**(ES3,標準版次 v3;依賴下限升至 `w-knowledge-capture` ^1.0.111):緊接於網址英數字之後之中文(`https://x.com/a之後`)改為本文,照檢照轉;改前一律當成網址之一部分而不檢不轉。緊接於 `/`、`=`、`#`、`-`、`_`、`+` 之後者,或其後又接網址分隔字元與英數字者,仍屬網址。既有核心中此類簡體字於掃描時可能新列為違反,以 `planCoreStockFix` 處置。
+- **同一概念有兩個以上未完成之重練意圖者**(`regenCore`):先續作記意圖之時刻最新者;改前取意圖檔內排在前面者。`rollbackCore` 之次序不變。
+- **建構失敗者不改到既有實例之概念鍵**:`createKnowledgeExtract` 於全部檢核通過後才套用 `conceptFold`。改前折疊先行套用,其後之檢核才拋錯,同一行程內先前建立之實例隨之改用新設定。使用端不必改;同一行程只能有一組折疊設定之限制見 §19。
 
 **給了而無效之參數即拋;時刻換成毫秒再比;投影未完成之標記讀不到不當成沒有**(晚於 1.0.119)
 

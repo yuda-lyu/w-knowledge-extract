@@ -1,4 +1,4 @@
-# 規則帳本 — 選項之嚴格讀取、時刻與編號之讀法、狀態檔驗形（EXT-44～47；w-knowledge-extract）
+# 規則帳本 — 選項之嚴格讀取、時刻與編號之讀法、狀態檔驗形、總組裝之副作用（EXT-44～47、EXT-50；w-knowledge-extract）
 
 > **路徑基準**：原始碼在 `src/`，本檔所列檔案路徑除已標 `src/`、`test/` 者外皆相對 `src/`。現況以 `../state/state.md` 為準。
 
@@ -16,9 +16,9 @@
 | `standards/stockFix.readCoreStockLedger` | `LEDGER_OPT_KEYS` | 無 | `since`、`at`、`allowBad`（抓取套件之讀帳件驗） |
 | `standards/stockFix.verifyCoreStockChain` | 無選項 | `rows` | 無 |
 | `standards/coreStockFix.coreFixOf` | 不檢查未知鍵（`ctx` 由呼叫端組） | `stds` | `locale`、`produced` |
-| `ops/regenCore` | `REGEN_OPT_KEYS` | `lockFile`、`staleMs`、`stamp`（檔名）、`by`、`dryRun` | `dirs`（必給）、`domain`（可給而不讀：供與 `rollbackCore` 共用選項之呼叫端）、`clock`（所給之值於寫入前驗） |
+| `ops/regenCore` | `REGEN_OPT_KEYS` | `lockFile`、`staleMs`、`stamp`（檔名）、`by`、`dryRun` | `dirs`（必給）、`domain`（可給而不讀：供與 `rollbackCore` 共用選項之呼叫端）、`clock`（所給之值於取鎖前驗，見下） |
 | `ops/rollbackCore` | `ROLLBACK_OPT_KEYS` | 同上 | `dirs`、`domain`（必給）、`toVersion`（收數字字串；無效者以拒絕碼回報）、`clock`（同上） |
-| `ops/reviveClaims` | `REVIVE_OPT_KEYS` | `ids`、`lockFile`、`staleMs` | `core`、`by`、`ruling`（必給）、`stamp`（輪次，14 碼）；`deps.clock` 之值於寫入前驗 |
+| `ops/reviveClaims` | `REVIVE_OPT_KEYS` | `ids`、`lockFile`、`staleMs` | `core`、`by`、`ruling`（必給）、`stamp`（輪次，14 碼；取鎖前驗）；`deps.clock` 之值於取鎖前驗，見下 |
 | `stores/rebaseline.requestRebaseline` | `REBASELINE_OPT_KEYS` | `by`；`ids`、`at` | 無 |
 | `stores/rebaseline` 之 `cancelRebaseline`、`rebaselineDone` | 無選項 | `ids` | 無 |
 | `stores/regenIntent.writeRegenIntents` | 無選項 | `data.cores`（物件；要清空者明給 `{ cores: {} }`） | 無 |
@@ -27,6 +27,15 @@
 | `stages/extractStage.stageExtract` | 不檢查未知鍵（與他階段共用同一選項物件） | `minNotes`、`notesPerTarget`、`parallel`、`minRemainingMs`、`categoryFallback`、`shouldStop`、`deadline`；建立時即驗 | 無 |
 | `stages/extractChain.mwSelectNotes` | 同上 | `notesPerTarget`；建立時即驗 | 無 |
 
+- **維運函數之時鐘：先驗再取鎖**（`ops/opLock.opClockOf`）：參數有錯須一律拋出，而不是管線執行中時回「持鎖中」、又已動過鎖檔。時刻須於取鎖之後才取——它用以分辨待判之登錄在該次維運之前或之後，取自等鎖之前者會早於管線最後一次登錄——故取鎖前試取一次只驗形式、不用其值，取鎖後另取所用之值，兩次同一判準。預演不取寫入時刻，亦不驗時鐘。持鎖之函數全集（`git grep --untracked -nE "return runInOpLock\(" -- src` → 3）：
+
+| 函數 | 取鎖前所驗（依序） | 取鎖後 |
+|---|---|---|
+| `ops/regenCore` | 集合與 `dirs`；選項（`lockFile`、`staleMs`、`dryRun`、`stamp`、`by`、不認得之鍵）；非預演者 `iso8()`、`stamp8()` | 另取兩值，記意圖之前；預演只於須顯示封存檔名時試取 `stamp8()`，取不到為空字串並寫於 `messages`，不拋 |
+| `ops/rollbackCore` | 集合、`dirs`、`domain`；選項（同上，另 `toVersion` 記為拒絕碼）；非預演者 `iso8()`、`stamp8()` 與產出鏈之組成（`Z`、毫秒由此拒） | 另取，封存複本或結案續作之前；預演不取 |
+| `ops/reviveClaims` | 集合、`dirs`、`domain`、`core`；選項（`lockFile`、`staleMs`、`ids`、不認得之鍵）；`by`、`ruling`；`iso8()` 與產出鏈之組成（`opt.stamp` 由此拒）、`stamp8()` | 另取，任何寫入之前（無預演） |
+
+  `stores/regenIntent` 等不取鎖之件不在此列。新增持鎖之維運函數者，於上表加一列，並於 `unit-extract-resume`〈④〉加「持鎖中而時鐘無效亦拋、鎖檔不變」之案。
 - 盤點（註解列不計）：`git grep -nF "strictReader(" -- src` → 定義 1、呼叫 18（`auditExtractStandards`、`createExtractDomain` 有內外兩層，`applyCoreStockFix` 另讀計畫，`createExtractRuntime` 另讀 `cfg`）；`git grep -nE "_OPT_KEYS = " -- src` → 12（另 `coreVersionsByProvenance` 之 `OPT_KEYS`，EXT-40）。新增可用鍵者須同時歸類於 `unit-extract-options` 之 `ENTRIES`，未歸類即紅。
 - **刻意不套**（值取自已解析之設定，或無效時退回設定預設而不是「全部」；皆不直接寫入）：`stores/conceptSelection` 之 `pickConcepts`、`pickCategories`、`orphanNotes`（`minNotes`、`minPending`、`minGain`、`maxWaitDays`、`notesPerTarget`、`catchup`、`graceDays`、`now`）、`selectNotes`（`limit`、`sourceCap`、`newestShare`、`levels`）、`extractStuckOf` 之 `min`、`stateDigest` 之 `indexLen`／`allDoubts`、`disputeDueOf`、`runSynonymStep` 與 `runPending` 之 `maxTries`、`runPass` 之 `promptBudget`。`opt` 非一般物件而改用空物件者亦只剩不寫入、只供程式內部呼叫之件：`resolveExtractDirs` 之 `extra`（JSDoc 載明）、`extractDomain` 內之 `defaultRules`（`limits` 由工廠交已檢核者）、`stateDigest`、`noteSelection`、`conceptSelection` 之純函數。設定鍵本身之型別由 `resolveExtractSettings` 驗。
 - 測試：`unit-extract-options`（全部入口 × 全部鍵 × 該種類之無效值，以一讀即拋之集合替身證明先於讀寫；不認得之鍵；空陣列；未給；位置參數與必要之欄位；檔名時戳）、`unit-extract-resume`〈④〉（時戳與時鐘值先於寫入）、`unit-extract-stage`、`unit-extract-stockfix`、`unit-extract-audit`。
@@ -34,23 +43,30 @@
 ## EXT-46 兩個時刻之先後換成毫秒再比
 
 - **規則**：時刻字串可能帶不同時差（筆記取自各上游、時鐘由使用端給），字串之大小不等於先後。比較兩個時刻一律用 `core/readValues.cmpTime(a, b)`（換算取抓取套件之 `msOfTimeTZ`）：兩者皆可換算者比毫秒；一方不可換算（空、只給日期、不帶時差）者視為較舊；皆不可換算者比字面。不得直接以 `msOfTimeTZ` 之結果作 `<=` 比較而不處理 `NaN`：比較恆為假，等於悄悄走了另一個分支。
-- 站點全集（`git grep --untracked -nF "cmpTime(" -- src`，註解列與定義不計，11）與不可換算者之去處：
+- 站點全集（`git grep --untracked -nF "cmpTime(" -- src`，註解列與定義不計，10）與不可換算者之去處：
 
 | 站點 | 比較何者 | 不可換算者 |
 |---|---|---|
-| `stores/conceptSelection` 之同鍵主從 | `updatedAt`，新者為主 | 不為主 |
+| `stores/coreIndex.primaryOrder` 之同鍵主從（`stores/conceptSelection.coreForKey` 取用之） | `updatedAt`，新者為主 | 不為主 |
 | `stores/noteSelection` 之選篇次序、最新保留（2） | `createdAt` | 排在最舊端；不占最新保留之格 |
 | `stores/stateDigest` 之終審存疑 | 存疑時刻不早於前次提煉者列出 | 存疑時刻不可換算而前次提煉可換算者不列；反之列出 |
 | `stages/extractSteps` 之待審專步次序 | 前次處理時刻，舊者先 | 先處理（未處理過者亦為空） |
 | `standards/recheck`（3） | 衝突事件之最後一筆、兩端皆被引用時之呈現端、重審項由舊到新 | 不為最後一筆；另一端呈現；先重審 |
 | `standards/disputeCheck` 之豁免 | 存疑時刻不晚於豁免者仍屬豁免 | 存疑時刻不可換算者視為較早，仍屬豁免；豁免時刻不可換算者不屬豁免 |
 | `workflow/relationContext` 之關聯脈絡 | 新者先列 | 排在最後 |
-| `ops/opTarget` 之未完成回退 | 回退時刻，新者先續作 | 排在最後 |
 
-- **用於排序者一律有末位鍵**（id 或鍵；7 列：`conceptSelection`、`noteSelection` 2、`extractSteps`、`recheck` 之 `byAt`、`relationContext`、`opTarget`）：同一瞬間者之次序由 id 定，不隨輸入之次序——取前 N 項時，次序不定即取捨不定。其餘 4 列非排序，不需：`stateDigest`、`disputeCheck` 為門檻；`recheck` 之「最後一筆」同時刻取帳內後者，「呈現端」同時刻取邊之起點。
+- **用於排序者一律有末位鍵**（id 或鍵；6 列：`coreIndex`、`noteSelection` 2、`extractSteps`、`recheck.pickRecheck`〔全部理由於同一理由內皆依時刻、再依筆記 id；理由之先後為 `PICK_ORDER`〕、`relationContext`；`ops/opTarget` 之未完成者之先後取抓取套件之 `resendTargetOf`，同此規則）：同一瞬間者之次序由 id 定，不隨輸入之次序——取前 N 項時，次序不定即取捨不定。其餘 4 列非排序，不需：`stateDigest`、`disputeCheck` 為門檻；`recheck` 之「最後一筆」同時刻取帳內後者，「呈現端」同時刻取邊之起點。
 - 以 `msOfTimeTZ` 直接比者 2 站，皆另計不可換算之件數並寫明：`ops/rollbackCore` 續作之待判（判定在 `ops/opTarget`）（維持未結，記於 `messages`）、`ops/reviveClaims` 續作之待判（維持未結，記於 `errors`）。
 - **刻意不套**：讀本套件自寫欄位或內部時鐘值以算「相隔幾天」之 `Date.parse`（EXT-41〈刻意不收〉），不是兩個來源之先後；無效者之處置各站已寫（`Number.isFinite` 篩）。
 - 測試：`unit-extract-values`（各站各一案，時差相異而字面次序相反；不可換算者）、`unit-extract-resume`〈④〉〈⑤〉（續作之待判）。
+
+## EXT-50 總組裝:全部檢核通過才改行程共用之設定;管線與維運同用一份 domain
+
+- **概念鍵之折疊為行程共用**（抓取套件 `setConceptFold`；〈模組私有標記之單例〉，見 `rulebook_general.md`；四套件同一份），不為各實例持有。故 `createKnowledgeExtract`、`createExtractRuntime` 於自己之全部檢核通過後才套用：建構失敗者不得改到既有實例所用之設定。總組裝在執行期件之後另有檢核，經內部鍵 `core/extractOptions.DEFER_FOLD`（Symbol，不屬公開選項）把套用延到最後；他總組裝直接呼叫 `createExtractRuntime` 者於其返回前即已套用。`conceptFold` 本身之型別仍於原處先驗，拋錯之先後不變。
+  - 限制：同一行程只能有一組折疊，後建構者之設定對先前之實例同樣生效（README §19）。自訂折疊函數於登錄別名時自行拋錯者，仍可能已改到既有設定（套用在抓取套件內一次完成，本套件無從先驗）。
+  - 盤點：`git grep --untracked -nE "applyConceptFold\(|DEFER_FOLD" -- src` → 套用只在 `extractRuntime` 一處，延後只在 `createKnowledgeExtract` 一處。
+- **管線與 `info()`、符合度掃描、維運函數須用同一份 domain**：`cfg.stageOpts.extract.domain` 只換掉管線那一份，核心以此寫、以彼判，故給了即拋並指向 `cfg.domains.extract`。自組子階段（`stageExtract`、`createExtractObject`）之 `opt.domain` 不在此限：由組裝者自負一致。
+- 測試：`unit-extract-assembly`（建構失敗各情形後概念鍵不變、成功者照舊套用、`stageOpts.extract.domain` 即拋、`info()` 與管線同一份）。
 
 ## EXT-47 模型所給之編號、物件與內部參數之讀法
 

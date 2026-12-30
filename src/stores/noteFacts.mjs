@@ -95,9 +95,8 @@ export function needsRebaseline(note, change) {
  * @param {Object|null} [md] 輸入 readMd 之產物(已讀者傳入免重讀;null＝讀不到)
  * @returns {String|null} 回傳材料文字;md 讀不到回 null(未能判定)
  * @example
- * need test in nodejs.
- *
- * const material = extractMaterialOf(note)
+ * console.log(extractMaterialOf({ id: 'n-a' }, { body: '# 黑洞之觀測\n\n## 一句話重點\n\n盤內緣之溫度為 100 度' }).split('\n').filter(Boolean))
+ * // => [ '# 黑洞之觀測', '## 一句話重點', '盤內緣之溫度為 100 度' ]
  */
 export function extractMaterialOf(note, md) {
     const m = md === undefined ? readMd(note?.file) : md

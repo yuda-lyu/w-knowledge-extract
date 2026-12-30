@@ -54,7 +54,8 @@ import { es5CtxOf, checkCore } from './coreStandards.mjs'
 import { auditExtractStandards, EXTRACT_AUDITED_STANDARD_IDS } from './audit.mjs'
 import { coreAuxDirs, coreStoreOf } from '../stores/coreStore.mjs'
 import { normalizeState } from '../stores/coreState.mjs'
-import { isPrimaryCore } from '../stores/conceptSelection.mjs'
+import { liveCoresOf } from '../stores/conceptSelection.mjs'
+import { primaryIndexOf } from '../stores/coreIndex.mjs'
 import { extractMaterialOf } from '../stores/noteFacts.mjs'
 import { CORE_HOLD_OBJECT, EXTRACT_HOLD_NEXT, extractHoldDeadlineOf } from '../stores/extractHolds.mjs'
 import { EDGE_SEEN_FILE, edgeSigOf } from './relationImpact.mjs'
@@ -287,10 +288,11 @@ export async function planCoreStockFix(deps, opt = {}) {
     if (isfun(deps.stores?.holds?.select)) {
         const open = (await deps.stores.holds.select()).filter((h) => h?.object === CORE_HOLD_OBJECT && h.status === 'open' && stds.includes(h.std) && (!ids || ids.has(strOf(h.oid))))
         const cores = open.length ? await deps.stores.cores.select() : []
+        const { isPrimary } = primaryIndexOf(liveCoresOf(cores))
         for (const h of open) {
             const cid = strOf(h.oid)
             const rec = cores.find((c) => c?.id === cid)
-            if (!rec || !isPrimaryCore(rec, cores) || unclean.get(h.std).has(cid)) continue
+            if (!rec || !isPrimary(rec) || unclean.get(h.std).has(cid)) continue
             const lu = store.loadUsable(cid)
             if (!lu.writable || !judgeOf(lu.state, h.std, judgeCtx).every((r) => r.status === STATUS.PASS)) continue
             resolvable.push({ key: strOf(h.id) || holdKey(CORE_HOLD_OBJECT, cid, h.std), id: cid, std: h.std })
@@ -575,9 +577,8 @@ export async function verifyCoreStockChain(deps, rows) {
  * @throws {Error} opt 給了而非一般物件、含不認得之鍵、opt.since 給了而非帶時差之時刻字串(invalid opt.since: …)、at／allowBad 給了而無效,
  *   或帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)
  * @example
- * need test in nodejs.
- *
- * const rows = readCoreStockLedger(path.join(dirs.state, STOCK_LEDGER_FILE), { at: r.at })
+ * console.log(readCoreStockLedger(path.join(dirs.state, 'stock-fix.jsonl'), { since: '2026-09-01T00:00:00+08:00' }))
+ * // => []
  */
 export function readCoreStockLedger(file, opt = {}) {
     // 回傳之列即回退之對象:鍵名打錯(如 sinec)或 opt 不是物件而回全部之列,會回退沒有要求之處置。各鍵之值由抓取套件之讀帳件驗

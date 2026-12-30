@@ -240,10 +240,9 @@ export const parseSupportChecks = (s) => replyObjectOf(s, ['checks'], checkSuppo
  * @param {Function} call 輸入呼叫包裝 (stage, seat, prompt, parse, check) => 結果(workflow/aiCall 之 callerOf 之產物或同形者)
  * @returns {Function} 回傳 (stage, seat, prompt) => 結果
  * @example
- * need test in nodejs.
- *
- * const check = supportCheckCallOf(call)
- * const res = await check('check1', seat, prompt)
+ * const check = supportCheckCallOf(async (stage, seat, prompt, parse, valid) => ({ ok: valid(parse('{"checks":[]}')), stage }))
+ * console.log(await check('check1', { use: 'p1' }, '提示詞'))
+ * // => { ok: true, stage: 'check1' }
  */
 export function supportCheckCallOf(call) {
     return (stage, seat, prompt) => call(stage, seat, prompt, parseSupportChecks, checkSupportChecks)
@@ -354,9 +353,11 @@ export async function runSupportCheck(o) {
  * @param {Object} ctx 輸入 { batch:[{ code, id }] }
  * @returns {Object} 回傳 { patched:Map(原操作 → 移除出處後之操作), exclusions:Array({ id(主張 id), ids:Array(筆記 id), op }), dropped:Integer(移除之出處數) }
  * @example
- * need test in nodejs.
- *
- * const effects = supportByEffects(items, decisions, { batch })
+ * const batch = [{ code: 'N1', id: 'n-a' }, { code: 'N2', id: 'n-b' }]
+ * const items = supportItemsOf([{ op: 'add', kind: 'rule', text: '甲', sources: ['N1', 'N2'] }], { state: emptyState(), batch })
+ * const effects = supportByEffects(items, new Map([[items[0].key, { status: 'decided', verdict: { verdict: 'supported' }, supportBy: ['n-a'] }]]), { batch })
+ * console.log([...effects.patched.values()], effects.dropped)
+ * // => [ { op: 'add', kind: 'rule', text: '甲', sources: [ 'N1' ] } ] 1
  */
 export function supportByEffects(items, decisions, ctx = {}) {
     const codeMap = codeMapOf(ctx.batch)

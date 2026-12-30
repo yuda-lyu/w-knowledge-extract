@@ -269,7 +269,7 @@ describe('unit-extract-audit', function() {
         assert.deepEqual(Object.keys(s.ai), ['ES9'], 'ES11／ES14 全零不列;ES9 有受檢總量即列')
         assert.ok(s.ai.ES9.total > 0 && s.ai.ES9.checked === 0 && s.ai.ES9.v === 2)
         const c = standardsCountsOf(s, { at: 'T', ms: 3 })
-        assert.deepEqual([c.at, c.ms, c.counts.ES3], ['T', 3, { v: 2, total: s.standards.ES3.total, violation: 1, undetermined: s.standards.ES3.undetermined, waived: 0 }])
+        assert.deepEqual([c.at, c.ms, c.counts.ES3], ['T', 3, { v: 3, total: s.standards.ES3.total, violation: 1, undetermined: s.standards.ES3.undetermined, waived: 0 }])
         assert.deepEqual(c.ai.ES9, { holdsOpen: 0, total: s.ai.ES9.total, due: s.ai.ES9.due })
         assert.deepEqual(extractScanOf(null), { counts: { cores: 0 }, standards: {}, ai: {}, checksRead: false })
         assert.deepEqual(EXTRACT_AI_STANDARD_IDS, ['ES8', 'ES9', 'ES11', 'ES14'])

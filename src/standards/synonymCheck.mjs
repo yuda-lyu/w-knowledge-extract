@@ -26,7 +26,8 @@ import { replyObjectOf } from './parse.mjs'
 import { VERDICT_MIN_REASON, verdictFieldsOf, votesByIndexOf, panelCallOf, runPanelPages } from './panelVotes.mjs'
 import { EXTRACT_HOLD_OBJECTS } from '../stores/extractHolds.mjs'
 import { SYNONYM_STATE_FILE, EXTRACT_LEDGER_SHAPES, readLedgerJson } from '../stores/extractFiles.mjs'
-import { isPrimaryCore } from '../stores/conceptSelection.mjs'
+import { liveCoresOf } from '../stores/conceptSelection.mjs'
+import { primaryIndexOf } from '../stores/coreIndex.mjs'
 import { HASH_FIELD_SEP, TERMINAL_SET } from '../stores/coreState.mjs'
 
 export { SYNONYM_STATE_FILE }
@@ -112,8 +113,21 @@ export function synonymHashOf(key, a, b) {
     return sha1(`${ES11.std}|${key}${HASH_FIELD_SEP}${side(a)}${HASH_FIELD_SEP}${side(b)}`).slice(0, 16)
 }
 
+/** 一名所用之字 → 32 格之占用標記(字碼對 32 取餘;異字可能同格,同字必同格) */
+const slotsOf = (chars) => chars.reduce((m, ch) => m | (1 << (ch.codePointAt(0) % 32)), 0)
+
+/** 占用標記之格數 */
+function slotCount(m) {
+    let n = 0
+    for (let x = m; x !== 0; x &= x - 1) n++
+    return n
+}
+
 /**
  * 名稱相近之候選對(程式;見檔頭)
+ *
+ * 【先排除必不成立者】每兩名都比,名稱數千個時逐對算編輯距離即達數十秒。距離 d 之編輯至多動 d 個字,故一名有而另一名沒有之相異字不逾 d 個;
+ *   只以占用標記比對即知逾上限者,不必算距離(標記相同不表示相近,仍逐對算)。候選之集合與次序和逐對全算者相同。
  *
  * @param {Array} names 輸入核心概念名(各自為主核心;已去重)
  * @returns {Array} 回傳 [{ a, b, by:'edit'|'contain' }](a、b 依字典序)
@@ -122,21 +136,24 @@ export function synonymHashOf(key, a, b) {
  * // => [ { a: '黑洞', b: '黑洞物理', by: 'contain' } ]
  */
 export function nameCandidatesOf(names) {
-    const list = [...new Set((isarr(names) ? names : []).map(str).filter(Boolean))].sort()
+    const list = [...new Set((isarr(names) ? names : []).map(str).filter(Boolean))].sort().map((name) => {
+        const chars = [...name]
+        return { name, len: chars.length, slots: slotsOf(chars) }
+    })
     const out = []
     for (let i = 0; i < list.length; i++) {
+        const a = list[i]
         for (let j = i + 1; j < list.length; j++) {
-            const [a, b] = [list[i], list[j]]
-            const [la, lb] = [[...a].length, [...b].length]
-            const short = la <= lb ? a : b
-            const long = la <= lb ? b : a
-            if ([...short].length >= 2 && long.includes(short)) {
-                out.push({ a, b, by: 'contain' })
+            const b = list[j]
+            if (a.len < 2 || b.len < 2) continue
+            if (a.len <= b.len ? b.name.includes(a.name) : a.name.includes(b.name)) {
+                out.push({ a: a.name, b: b.name, by: 'contain' })
                 continue
             }
-            if (la < 2 || lb < 2 || Math.abs(la - lb) > 2) continue
-            const d = editDistance(a, b)
-            if (d <= (Math.max(la, lb) <= 4 ? 1 : 2)) out.push({ a, b, by: 'edit' })
+            if (Math.abs(a.len - b.len) > 2) continue
+            const max = Math.max(a.len, b.len) <= 4 ? 1 : 2
+            if (slotCount(a.slots & ~b.slots) > max || slotCount(b.slots & ~a.slots) > max) continue
+            if (editDistance(a.name, b.name) <= max) out.push({ a: a.name, b: b.name, by: 'edit' })
         }
     }
     return out
@@ -177,13 +194,14 @@ export function proposedCandidatesOf(json, names) {
  * @returns {Object} 回傳 { names:Array(排序之主核心名), byName:Map(名 → 核心記錄), namesHash, file(提議紀錄檔), proposed:Array|null(已存之提議;
  *   名單變了為 null), cand:Map(對鍵 → { key, a, b, by }), add:(pairs)=>void(併入提議), sidesOf:(c)=>{ a:{ readable, side }, b }, hashOf:(c)=>String }
  * @example
- * need test in nodejs.
- *
- * const sc = synonymCandidatesOf({ cores, loadUsable: (id) => store.loadUsable(id), notesById, stateDir: dirs.state })
- * console.log(sc.names.length, sc.cand.size, sc.hashOf([...sc.cand.values()][0]))
+ * const cores = ['機器學習', '機器學習法'].map((concept, i) => ({ id: `k${i}`, concept, scope: 'concept', key: concept, status: 'active', noteIds: ['n-a'] }))
+ * const loadUsable = () => ({ readable: true, state: emptyState() })
+ * const sc = synonymCandidatesOf({ cores, loadUsable, notesById: new Map(), stateDir: dirs.state })
+ * console.log(sc.names.length, [...sc.cand.keys()])
+ * // => 2 [ '機器學習 ⇄ 機器學習法' ]
  */
 export function synonymCandidatesOf(o) {
-    const recs = (isarr(o?.cores) ? o.cores : []).filter((c) => isPrimaryCore(c, o.cores))
+    const recs = (isarr(o?.cores) ? o.cores : []).filter(primaryIndexOf(liveCoresOf(o?.cores)).isPrimary)
     const byName = new Map(recs.map((c) => [str(c.concept), c]))
     const names = [...byName.keys()].sort()
     const file = path.join(str(o?.stateDir), SYNONYM_STATE_FILE)
@@ -228,10 +246,11 @@ export function synonymCandidatesOf(o) {
  * @param {Object} o 輸入 { openOf:(對鍵)=>待判登錄|null(未結者), waivedOf:(對鍵)=>待判登錄|null|Promise(已豁免者), recOf:(對鍵)=>檢核紀錄|null|Promise }
  * @returns {Promise<Object>} 回傳 { due:[{ key, a, b, by, hold }], waivedKept:Integer(已豁免且素材未變而略過之對數) }
  * @example
- * need test in nodejs.
- *
- * const due = await synonymDueOf(synonymCandidatesOf(cores, { editMax: 1 }), { openOf, waivedOf, recOf })
- * console.log(due.map((x) => x.key))
+ * const cores = ['機器學習', '機器學習法'].map((concept, i) => ({ id: `k${i}`, concept, scope: 'concept', key: concept, status: 'active', noteIds: ['n-a'] }))
+ * const sc = synonymCandidatesOf({ cores, loadUsable: () => ({ readable: true, state: emptyState() }), stateDir: dirs.state })
+ * const { due, waivedKept } = await synonymDueOf(sc, { openOf: () => null, waivedOf: () => null, recOf: () => null })
+ * console.log(due.map((x) => x.key), waivedKept)
+ * // => [ '機器學習 ⇄ 機器學習法' ] 0
  */
 export async function synonymDueOf(sc, o) {
     const due = []

@@ -927,6 +927,21 @@ describe('unit-extract-resume', function() {
             assert.deepEqual(regenTargetOf([b, a], '甲', { x, b: { ...x, done: false } }), { mode: 'resume', id: 'b', rec: b })
         })
 
+        it('重練之對象有數個意圖者:取記意圖之時刻最新者(以時刻比,不比字面),時刻無法換算者排最後,同時刻依 id;與意圖檔內之次序無關', () => {
+            const of = (at, done = false) => ({ key: '甲', done, ...(at === undefined ? {} : { at }) })
+            const pick = (o) => [o, Object.fromEntries(Object.entries(o).reverse())].map((x) => {
+                const t = regenTargetOf([], '甲', x)
+                return `${t.mode}:${t.id}`
+            })
+            for (const done of [false, true]) {
+                const m = done ? 'done' : 'resume'
+                // 09:00+08:00 為 01:00Z,早於 02:00Z 而字面較大
+                assert.deepEqual(pick({ m1: of('2026-10-05T09:00:00+08:00', done), m2: of('2026-10-05T02:00:00+00:00', done) }), [`${m}:m2`, `${m}:m2`])
+                assert.deepEqual(pick({ m1: of(undefined, done), m2: of('2026-10-05T02:00:00Z', done) }), [`${m}:m2`, `${m}:m2`])
+                assert.deepEqual(pick({ m2: of(AT, done), m1: of(AT, done) }), [`${m}:m1`, `${m}:m1`])
+            }
+        })
+
         it('同名之另一個核心可能是未完成之回退而讀不到(標記、待判、狀態檔):拒絕而不改做主核心;確定沒有者照常', async () => {
             const { e, h, store, versions, run } = await pairOf()
             await run()
@@ -1159,6 +1174,68 @@ describe('unit-extract-resume', function() {
             assert.equal(readRegenIntents(e.dirs).cores.k, undefined)
             const r = await regenCore(e.stores, '甲', opOf(e, { clock: { ...CLOCK, iso8: () => '2026-10-05T00:00:00.500Z', stamp8: () => 'T1' } }))
             assert.deepEqual([r.ok, readRegenIntents(e.dirs).cores.k.at, readRegenIntents(e.dirs).cores.k.stamp], [true, '2026-10-05T00:00:00.500Z', 'T1'])
+        })
+
+        it('時鐘與時戳之值於取鎖之前即驗:不合者即使管線持鎖中亦拋選項錯誤,不碰鎖檔;合格者取鎖後另取時刻', async () => {
+            const { e } = await twoVersions()
+            const { e: e2 } = await revived()
+            const lockFile = `${rootOf(e)}/run.lock`
+            fs.mkdirSync(lockFile) // 取不到之鎖:路徑為資料夾
+            const runs = {
+                regen: (ck, o = {}) => regenCore(e.stores, '甲', opOf(e, { clock: ck, lockFile, ...o })),
+                rollback: (ck, o = {}) => rollbackCore(e.stores, '甲', opOf(e, { toVersion: 1, clock: ck, lockFile, ...o })),
+                revive: (ck, o = {}) => reviveClaims({ stores: e2.stores, dirs: e2.dirs, domain: e2.domains.extract, clock: ck }, { core: 'k', ids: ['C1'], by: '甲', ruling: '原出處支持', lockFile, ...o }),
+            }
+            const was = [listingOf(rootOf(e)), listingOf(rootOf(e2))]
+            for (const [name, go] of Object.entries(runs)) {
+                const own = name === 'revive' ? 'deps' : 'opt'
+                assert.equal((await go(CLOCK)).locked, true, `${name}:前提——時鐘合格者回報持鎖中`)
+                await assert.rejects(go({ ...CLOCK, iso8: () => '2026-10-05' }), new RegExp(`^Error: invalid ${own}\\.clock\\.iso8\\(\\): must be a time string with timezone`), name)
+                await assert.rejects(go({ ...CLOCK, stamp8: () => '../x' }), new RegExp(`^Error: invalid ${own}\\.clock\\.stamp8\\(\\): must be `), name)
+                await assert.rejects(go({ iso8: CLOCK.iso8 }), /cfg\.clock 須為時鐘物件/, name)
+            }
+            // 回退之時刻另須合產出鏈之格式(不收 Z、毫秒);還原之輪次時戳須為 14 碼
+            for (const iso of ['2026-10-05T00:00:00Z', '2026-10-05T00:00:00.500+08:00']) await assert.rejects(runs.rollback({ ...CLOCK, iso8: () => iso }), /^Error: invalid o\.at: must be /, iso)
+            for (const stamp of ['T1', 5]) await assert.rejects(runs.revive(CLOCK, { stamp }), /stamp/, String(stamp))
+            assert.deepEqual([listingOf(rootOf(e)), listingOf(rootOf(e2))], was)
+
+            // 時刻須晚於取鎖(登錄之先後以之分辨):取鎖前之試取只驗形式,寫入者為取鎖後所取
+            const free = `${rootOf(e)}/free.lock`
+            const seen = []
+            const ck = {
+                iso8: () => {
+                    seen.push(fs.existsSync(free))
+                    return `2026-10-05T00:00:0${seen.length}+08:00`
+                },
+                stamp8: () => 'T1',
+            }
+            assert.equal((await regenCore(e.stores, '甲', opOf(e, { clock: ck, lockFile: free }))).ok, true)
+            assert.deepEqual([seen, readRegenIntents(e.dirs).cores.k.at], [[false, true], '2026-10-05T00:00:02+08:00'])
+        })
+
+        it('重練之預演不因時鐘戳記失敗:給了 opt.stamp 或續作可用之時戳者不取;未給者試取,取不到或不能作檔名者 plan.stamp 為空並寫明', async () => {
+            const { e } = await twoVersions()
+            const was = listingOf(rootOf(e))
+            const dry = (o) => regenCore(e.stores, '甲', opOf(e, { dryRun: true, ...o }))
+            const never = () => assert.fail('不取時戳')
+            assert.equal((await dry({ stamp: 'T3', clock: { iso8: never, stamp8: never } })).plan.stamp, 'T3')
+            assert.equal((await dry({})).plan.stamp, CLOCK.stamp8())
+            const say = '封存檔名之時戳於執行時取自時鐘（預演時取不到可用者）'
+            for (const stamp8 of [() => '../x', () => undefined, () => {
+                throw new Error('時鐘故障')
+            }]) {
+                const r = await dry({ clock: { ...CLOCK, stamp8 } })
+                assert.deepEqual([r.ok, r.plan.stamp, r.messages.filter((m) => m === say).length], [true, '', 1])
+            }
+            assert.equal((await dry({})).messages.includes(say), false)
+            assert.deepEqual(listingOf(rootOf(e)), was)
+            // 續作:意圖所載者可用即沿用、不取;不能作檔名而時鐘亦取不到者,不寫出空的時戳
+            const intent = (stamp) => writeRegenIntents(e.dirs, { cores: { k: { key: '甲', scope: 'concept', concept: '甲', file: `${e.dirs.core}/k.md`, stamp, by: 'api', at: '2026-10-02T00:00:00+08:00', done: false } } })
+            intent('T7')
+            assert.equal((await dry({ clock: { iso8: never, stamp8: never } })).plan.stamp, 'T7')
+            intent('10:30')
+            const r = await dry({ clock: { ...CLOCK, stamp8: () => '../x' } })
+            assert.deepEqual([r.plan.stamp, r.messages.filter((m) => m.startsWith('前次重練之意圖所載時戳不能作檔名')), r.messages.includes(say)], ['', ['前次重練之意圖所載時戳不能作檔名，封存改用執行時之時戳'], true])
         })
 
         it('意圖檔所載時戳不能作檔名者(舊版收下而卡在封存):改用新時戳續作並寫明,發起時刻照舊;完成後同概念照常提煉', async () => {

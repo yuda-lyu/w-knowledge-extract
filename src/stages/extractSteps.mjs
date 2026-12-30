@@ -10,7 +10,8 @@ import isobj from 'wsemi/src/isobj.mjs'
 import { cmp, makeMsg, normalizeConcept, oneline, runChainOverMsgs } from '../core/capturePackage.mjs'
 import { cmpTime } from '../core/readValues.mjs'
 import { rejectStatSplit } from '../core/rejectKinds.mjs'
-import { CORE_STATUS, isMainCore, isPrimaryCore, liveCoresOf } from '../stores/conceptSelection.mjs'
+import { CORE_STATUS, liveCoresOf } from '../stores/conceptSelection.mjs'
+import { primaryIndexOf } from '../stores/coreIndex.mjs'
 import { TERMINAL_SET } from '../stores/coreState.mjs'
 import { LEDGER_ERROR_CHARS, coreLedgerKeyOf } from '../stores/extractLedger.mjs'
 import { RECHECK_REASONS, URGENT_RECHECK_REASONS, recheckDue } from '../standards/recheck.mjs'
@@ -31,10 +32,17 @@ const NO_FAIL_HALTS = new Set(['no-notes', 'no-pending', 'no-need', 'no-recheck'
  * @param {Object} stat 輸入本段統計(寫各 <mode>FailStreak 與 synonymFailStreak)
  * @returns {void} 無回傳值(就地寫入 stat)
  * @example
- * need test in nodejs.
- *
- * failStreaksOf(env, ledger, stat)
- * console.log(stat.supportCheckFailStreak)
+ * const stat = {}
+ * failStreaksOf({ cores: [{ id: 'c1', scope: 'concept', key: '黑洞', status: 'active' }] }, { data: { 'concept|黑洞': { supportTries: 2 } } }, stat)
+ * console.log(stat)
+ * // => {
+ * //     recheckFailStreak: 0,
+ * //     essenceFailStreak: 0,
+ * //     disputeFailStreak: 0,
+ * //     supportFailStreak: 2,
+ * //     orphanFailStreak: 0,
+ * //     synonymFailStreak: 0
+ * //   }
  */
 export function failStreaksOf(env, ledger, stat) {
     const keys = [...new Set(liveCoresOf(env.cores).map((c) => coreLedgerKeyOf(c)))]
@@ -180,12 +188,14 @@ export function createSteps(o) {
         if (failed) stat.failed++
         finish()
     }
+    // 主核心之判定:各專步之篩選前就地建立(前一專步之提煉會改寫記錄)
+    const primaryNow = () => primaryIndexOf(liveCoresOf(env.cores)).isPrimary
     const runSteps = async () => {
         // ④待審專步:本輪未處理而有待審之核心——無新筆記者選題選不到,不另排則不可逆操作久懸。
         //   提煉批次完成後以剩餘時間進行、併發同 extract.perRun(不擠占提煉名額)、久未嘗試者先;只排主核心(分身待合併,不另開工)
         const pendingCores = env.cores
             .filter((c) => c.status !== CORE_STATUS.merged && Number(c.pendingReview) > 0 && !servedIds.has(c.id) && !env.regenHeld?.hasId(c.id))
-            .filter((c) => isPrimaryCore(c, env.cores))
+            .filter(primaryNow())
             .map((c) => ({ c, at: ledger.data[coreLedgerKeyOf(c)]?.pendingTriedAt || '' }))
             .sort((a, b) => cmpTime(a.at, b.at) || cmp(a.c.id, b.c.id))
             .slice(0, parallel)
@@ -206,7 +216,8 @@ export function createSteps(o) {
         const urgent = (items) => Number(items.some((i) => URGENT_RECHECK_REASONS.includes(i.reason)))
         const recheckCores = perRecheck > 0
             ? env.cores
-                .filter((c) => isMainCore(c, env.cores) && !servedIds.has(c.id))
+                .filter(primaryNow())
+                .filter((c) => (c.scope || 'concept') === 'concept' && !servedIds.has(c.id))
                 .map((c) => ({ c, items: (env.recheck.get(c.id) || []).filter((x) => !(env.recheckBlocked && x.reason === RECHECK_REASONS.changed)) }))
                 .filter((x) => recheckDue(x.items, { minConflict: Math.ceil(pick.notesPerTarget / 2), waitDays, nowMs }) && backoffOk(ledger.data[coreLedgerKeyOf({ scope: 'concept', concept: x.c.concept })]))
                 .sort((a, b) => urgent(b.items) - urgent(a.items) || oldestOf(a.items) - oldestOf(b.items) || cmp(a.c.id, b.c.id))
@@ -224,7 +235,8 @@ export function createSteps(o) {
         //   閒置核心不被選題選中,不另排則永不補。無本質者先、本輪未處理者先;每輪至多 extract.perRun 個(不擠占提煉名額);未補成者退避(1、2、4 天)
         const essenceCores = typeof domain.buildEssencePrompt === 'function'
             ? env.cores
-                .filter((c) => env.essenceNeeds.has(c.id) && isPrimaryCore(c, env.cores))
+                .filter(primaryNow())
+                .filter((c) => env.essenceNeeds.has(c.id))
                 .filter((c) => backoffOk(ledger.data[coreLedgerKeyOf(c)], 'essence'))
                 .sort((a, b) => Number(env.essenceNeeds.get(a.id) !== 'missing') - Number(env.essenceNeeds.get(b.id) !== 'missing') || Number(servedIds.has(a.id)) - Number(servedIds.has(b.id)) || cmp(a.id, b.id))
                 .slice(0, parallel)
@@ -237,11 +249,12 @@ export function createSteps(o) {
         // ⑦爭議覆核專步(檢定標準 ES14;開啟時):終審存疑之未解決爭議,到期者(維護時統計)交覆核席判是否真對立——每輪至多
         //   extract.standards.disputeCheck.perRun 則(存疑久者先),同核心之多則同一次呼叫;執行時以當下狀態再判;失敗依退避(1、2、4 天)
         const dcOn = env.disputeCheck && env.disputeCheck.perRun > 0
+        const isDisputePrimary = primaryNow()
         const dueRows = dcOn
             ? [...env.disputeNeeds.entries()]
                 .flatMap(([cid, due]) => due.map((x) => ({ cid, ...x })))
                 .map((x) => ({ ...x, c: env.cores.find((c) => c.id === x.cid) }))
-                .filter((x) => x.c && isPrimaryCore(x.c, env.cores) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'dispute'))
+                .filter((x) => x.c && isDisputePrimary(x.c) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'dispute'))
             : []
         stat.disputeDue = dueRows.length
         const dueTake = dueRows.sort((a, b) => b.days - a.days || cmp(a.cid, b.cid) || cmp(String(a.id), String(b.id))).slice(0, dcOn ? env.disputeCheck.perRun : 0)
@@ -255,9 +268,10 @@ export function createSteps(o) {
         // ⑨出處支持之存量覆核專步(檢定標準 ES9 存量;extract.standards.supportStock.perRun > 0):既有有效主張逐條交覆核席判是否仍受其存活出處支持——
         //   每輪至多該數之主張(從未檢者先、其次重檢;同級依核心 id、主張序),同核心一次專步;執行時以當下狀態再判;失敗依退避(1、2、4 天)
         if (env.supportStock && timeOk()) {
+            const isPrimary = primaryNow()
             const rows = [...env.stockNeeds.entries()]
                 .flatMap(([cid, need]) => need.map((x) => ({ cid, ...x, c: env.cores.find((c) => c.id === cid) })))
-                .filter((x) => x.c && isPrimaryCore(x.c, env.cores) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'support'))
+                .filter((x) => x.c && isPrimary(x.c) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'support'))
             stat.stockDue = rows.length
             const take = pickStock(rows, env.supportStock.perRun)
             const stockCores = [...new Map(take.map((x) => [x.cid, x.c])).values()].slice(0, Math.max(1, parallel))
@@ -272,9 +286,10 @@ export function createSteps(o) {
         //   (失撐多之核心先、逐條截至上限;核心層以 extract.perRun 封頂——四專步皆同,終審 §3 A-6),於該核心全部已消化筆記中找支持;
         //   執行時以當下狀態再判;失敗依退避(1、2、4 天)
         if (env.orphanCheck && timeOk()) {
+            const isPrimary = primaryNow()
             const rows = [...env.orphanNeeds.entries()]
                 .map(([cid, need]) => ({ cid, need, c: env.cores.find((c) => c.id === cid) }))
-                .filter((x) => x.c && isPrimaryCore(x.c, env.cores) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'orphan'))
+                .filter((x) => x.c && isPrimary(x.c) && backoffOk(ledger.data[coreLedgerKeyOf(x.c)], 'orphan'))
             stat.orphanDue = rows.reduce((a, x) => a + x.need.length, 0)
             let left = env.orphanCheck.perRun
             const take = []

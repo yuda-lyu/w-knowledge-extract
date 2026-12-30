@@ -56,9 +56,9 @@ function readList(dirs, opt = {}) {
  * @returns {String} 回傳名單檔路徑
  * @throws {Error} at 非非空字串、ids 非字串陣列(訊息「invalid ids[<索引>]: must be a non-empty string」等)或為空、opt 含不認得之鍵、by 給了而非非空字串時拋出(皆先於任何讀寫)
  * @example
- * need test in nodejs.
- *
  * requestRebaseline(dirs, '2026-09-01T00:00:00+08:00', ['n-a'], { by: 'tool' })
+ * console.log([...rebaselineIdsOf(dirs)])
+ * // => [ 'n-a' ]
  */
 export function requestRebaseline(dirs, at, ids, opt = {}) {
     const list = idsOf(ids)
@@ -103,9 +103,10 @@ function removeIds(dirs, ids) {
  * @returns {Integer} 回傳實際取消之筆數
  * @throws {Error} ids 非字串陣列時拋出(先於任何讀寫)
  * @example
- * need test in nodejs.
- *
+ * requestRebaseline(dirs, '2026-09-01T00:00:00+08:00', ['n-a', 'n-b'])
  * cancelRebaseline(dirs, ['n-a'])
+ * console.log([...rebaselineIdsOf(dirs)])
+ * // => [ 'n-b' ]
  */
 export function cancelRebaseline(dirs, ids) {
     return removeIds(dirs, ids)
@@ -119,9 +120,10 @@ export function cancelRebaseline(dirs, ids) {
  * @returns {Integer} 回傳實際刪除之筆數
  * @throws {Error} ids 非字串陣列時拋出(先於任何讀寫)
  * @example
- * need test in nodejs.
- *
- * rebaselineDone(dirs, ['n-a'])
+ * requestRebaseline(dirs, '2026-09-01T00:00:00+08:00', ['n-a', 'n-b'])
+ * rebaselineDone(dirs, ['n-b'])
+ * console.log([...rebaselineIdsOf(dirs)])
+ * // => [ 'n-a' ]
  */
 export function rebaselineDone(dirs, ids) {
     return removeIds(dirs, ids)
@@ -135,9 +137,11 @@ export function rebaselineDone(dirs, ids) {
  * @param {Object} [opt={}] 輸入 { onError:(訊息)=>void, stamp?:String }
  * @returns {Array} 回傳筆記 id(去重)
  * @example
- * need test in nodejs.
- *
- * const ids = rebaselineIdsOf(dirs, { onError: (m) => log.warn(m) })
+ * console.log([...rebaselineIdsOf(dirs, { onError: (m) => log.warn(m) })])
+ * requestRebaseline(dirs, '2026-09-01T00:00:00+08:00', ['n-a'])
+ * console.log([...rebaselineIdsOf(dirs)])
+ * // => []
+ * //   [ 'n-a' ]
  */
 export function rebaselineIdsOf(dirs, opt = {}) {
     return Object.keys(readList(dirs, opt).ids)

@@ -11,8 +11,8 @@
   6. **打掉重練之意圖**（`extract-regen.json`）載核心 id、概念鍵、md 檔名、時戳；同一核心或同鍵有未完成之意圖者，`regenCore` 一律先續作該意圖（id、檔名、時戳取自意圖），不重新選題。意圖所載之時戳不能作檔名者改用新時戳並於 `messages` 寫明——沿用則每次都在封存改名時失敗，該核心無從解開；新給之時戳於寫意圖之前驗（EXT-44 ⑦）。未完成者其間由管線之補做、維護、清掃、選題、待審、分身併入略過（`regenHeldOf`）——狀態檔已移走而 `.prev` 可能尚在，照常維護會重建出被打掉之核心。預演只讀意圖檔，壞檔只告警、不改名。
   7. **還原撤回之續作**（`reviveClaims`）只結該次裁示時已在之待判：登錄時刻不晚於裁示紀錄，出處覆核者另須受檢雜湊相同；其後才登錄者維持未結並回報件數；登錄或裁示之時刻不可換算而分不出先後者，與出處覆核而登錄或裁示紀錄任一方缺受檢雜湊、分不出是否為同一內容者，亦維持未結，另列件數（EXT-46）。
   8. **回退**先寫正本；狀態含渲染雜湊一次寫成，其後不再寫狀態（EXT-40）。續作時材料（標記之內容、筆記、磁碟之 md、待併分身之 md）於寫入前讀畢，任一讀不到以 `state-unreadable` 拒絕。
-  9. **檔案之有無**一律問 `core/entryExists.entryExists`（取 wsemi `fsGetEntryKind`；只在確定沒有時回 `false`，判不出即拋），`src/` 不用 `existsSync`——後者讀不到時回 `false`，封存略過仍在之檔而回報完成、改名覆寫既有之副本、手改未留副本即被覆寫。判定與其後之寫入涉及兩個以上之檔者，先判畢再動第一個（`coreStore.archiveAs`）。
-  10. **維運函數以概念名選對象**只在 `ops/opTarget` 一處（`regenTargetOf`、`rollbackTargetOf`），序為：前次未完成者續作 → 前次已完成而管線尚未消化者不動任何核心 → 主核心。同一概念可有兩個以上之核心，重練刪記錄、回退降版本，主從隨之改變；重送同一指令時若直接選主核心，動到的是另一個核心。判不出是否未完成者停下，不改做另一個。
+  9. **檔案之有無**一律問抓取套件之 `entryExists`（經抓取埠 `core/capturePackage` 取用，本套件不另寫；只在確定沒有時回 `false`，判不出即拋），`src/` 不用 `existsSync`——後者讀不到時回 `false`，封存略過仍在之檔而回報完成、改名覆寫既有之副本、手改未留副本即被覆寫。判定與其後之寫入涉及兩個以上之檔者，先判畢再動第一個（`coreStore.archiveAs`）。
+  10. **維運函數以概念名選對象**只在 `ops/opTarget` 一處（`regenTargetOf`、`rollbackTargetOf`），先後取抓取套件之 `resendTargetOf`（本套件只判各核心之狀態），序為：前次未完成者續作（有數個者取時刻最新者，同時刻依 id）→ 判不出是否未完成者停下 → 前次已完成而管線尚未消化者不動任何核心 → 主核心。同一概念可有兩個以上之核心，重練刪記錄、回退降版本，主從隨之改變；重送同一指令時若直接選主核心，動到的是另一個核心。判不出是否未完成者停下，不改做另一個。
      - 限制：回退沒有「已完成而待消化」之記號（狀態檔之形狀不為此增欄），前次回退已全部完成後再送同一指令，對象為當時之主核心；README 提醒先以 `dryRun` 看 `coreId`。同名同層之兩個核心於下次提煉即併為一個，屬過渡狀態。
   11. **帳列與實際落地一致**（存量處置；`standards/stockFix`）：先記帳列、後寫狀態，任一步中斷後重跑（套用、回退、先跑一輪管線再套用）者，有效之列恰為已落地者，狀態、記錄、md 之版號相同。做法四項：①下次處置同一核心時，先以內容指紋判其舊列（`rowSideOf`），現值為其處置前者附作廢列 `voided: 'interrupted'`，再記新列；②寫入拋錯而重讀不到者不作廢，列 `errors`，重跑時依①判；③`onRow` 為使用端之日誌出口，拋錯列 `errors` 而不中止該件；④回退遇現值已為處置前者，投影未完成（標記在，或記錄、md 之版號不符、不在）即先補，成功後才記回退列——附了回退列即離帳，不再有人補。
 
@@ -23,7 +23,7 @@
 | 件 | 指令 | 站點 |
 |---|---|---|
 | 選對象 | `git grep -nE "(regen\|rollback)TargetOf\(" -- src` | 定義 2（`ops/opTarget`）、使用 2（`ops/{regenCore,rollbackCore}`）；`reviveClaims` 以核心 id 或概念名取主核心而不套：還原使版本升高，原核心仍為主核心 |
-| 檔案之有無 | `git grep -nF "entryExists(" -- src` | 使用 15：`ops/regenCore` 2、`stages/extractMaintain` 1、`stores/coreProjection` 3、`stores/coreResume` 2、`stores/coreStore` 6、`core/uniquePath` 1，另 `hasMarker` 之使用見下；`git grep -nE "existsSync\|accessSync" -- src` 除 `core/entryExists` 之註解外為 0；`statSync` 2 處（`stores/contentCache`）為快取鍵，讀不到即不用快取 |
+| 檔案之有無 | `git grep -nF "entryExists(" -- src` | 使用 15：`ops/regenCore` 2、`stages/extractMaintain` 1、`stores/coreProjection` 3、`stores/coreResume` 2、`stores/coreStore` 6、`core/uniquePath` 1，另 `hasMarker` 之使用見下；`git grep -nE "existsSync\|accessSync" -- src` 除 `core/capturePackage` 之註解外為 0；`statSync` 2 處（`stores/contentCache`）為快取鍵，讀不到即不用快取 |
 | 立標記 | `git grep -nF "markDirty(" -- src` | 4：`ops/rollbackCore`、`stages/extractChain`（核心落盤）、`stores/coreProjection` 之 `writeProjections`、`underMark` |
 | 先立標記再存狀態 | `git grep -nF "underMark(" -- src` | 定義 1、呼叫 2（`persistMechanical`、`repairCore`） |
 | 清標記 | `git grep -nF "clearDirty(" -- src` | 4：核心落盤之末、投影完成（`stores/coreProjection`）、補做時狀態檔不存在、維護時已無正本（`stages/extractMaintain`） |
@@ -42,6 +42,7 @@
 | `stores/coreProjection.coreWriterOf` 之 `redo`（`ops/reviveClaims` 續作） | 拋出；此時待判尚未結案，排除後重跑即續作 | 投影未補而待判已結案，不再有續作之線索 |
 | `stages/extractMaintain.redoDirtyProjections`（標記目錄） | 拋出，該輪提煉不續行 | 首次提煉中斷而無記錄之核心，其概念另配 id 重跑 AI |
 | `standards/holdSettle.sweepStaleHolds` 之核心在否 | 該核心之待判不結案、記一則 WARN，留待下輪 | 誤判核心已不在而結案，其後不再出現 |
+| `stores/coreProjection.newCoreIdOf`（同鍵之既有狀態檔是否已占用該 id；讀的是狀態檔，不是標記） | 拋出；該概念計一次失敗、記 WARN，下輪再試，其餘概念照做。狀態檔毀損或他版者照舊視為未占用（由維護段修復或隔離） | 配出與既有核心相同之 id，兩個核心共用一份狀態檔 |
 
 刻意不套：讀筆記 md 供起草、供出處資訊者（`stages/extractChain`、`stores/noteFacts`）仍用 `readMd`（讀不到即記「md 讀不到」並計次，EXT-06）；讀核心 md 之 frontmatter 只為判斷是否須重新投影者（`extractChain`、`coreProjection.settleTwins`）亦然——讀不到只多投影一次；`stores/coreStore` 之狀態檔讀取另有四態（EXT-25）。
 

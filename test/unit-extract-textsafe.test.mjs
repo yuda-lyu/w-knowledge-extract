@@ -611,8 +611,8 @@ describe('unit-extract-textsafe', function() {
     describe('④站點全集', () => {
         /** 逐一核過之筆數(規則帳本 EXT-42 同數):增減站點者核過後連同帳本改數 */
         const COUNTS = {
-            log: [logSites, { all: 159, own: 101, given: 58 }],
-            cut: [cutSites, { all: 138, array: 101, code: 32, compare: 3, point: 2 }],
+            log: [logSites, { all: 160, own: 102, given: 58 }],
+            cut: [cutSites, { all: 141, array: 103, code: 33, compare: 3, point: 2 }],
             interp: [interpSites, { all: 563, program: 395, line: 158, key: 3, json: 2, block: 5 }],
             item: [itemSites, { all: 23, label: 22, escape: 1 }],
             front: [frontSites, { all: 16, line: 4, given: 3, program: 9 }],

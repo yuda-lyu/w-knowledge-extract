@@ -43,6 +43,7 @@ import {
     resolveLogFactory, resolveAfterRun, checkAiAdapter, createRoundLog, buildAiAdapter, startupWarningsOf,
     createStoreOpener, pipelineNameOf, createRoundRunner, assemblyInfoOf, captureNetGuardOf, standardsCountsOf, DEPS_COMMON_KEYS,
 } from './core/capturePackage.mjs'
+import { DEFER_FOLD } from './core/extractOptions.mjs'
 import { resolveExtractSettings, extractSeatsOf } from './core/extractSettings.mjs'
 import { createExtractObject, EXTRACT_TAP_STAGE_KEYS } from './extractObject.mjs'
 import { createExtractRuntime, resolveExtractDirs, EXTRACT_STORE_KEYS, EXTRACT_DATA_KEYS, EXTRACT_PROMPT_SIGS } from './extractRuntime.mjs'
@@ -112,7 +113,8 @@ const AI_NEED = Object.freeze(['getWkf', 'seatSpec', 'recordCall'])
  * @param {Object} [cfg.data] 輸入資料 { vocab:詞彙覆寫 }(鍵見 core/vocab/extractVocab 之 EXTRACT_VOCAB_KEYS)
  * @param {Object} [cfg.prompts] 輸入提示詞與規則表之覆寫(鍵與函數形式見 EXTRACT_PROMPT_SIGS;輸出契約固定)
  * @param {Object} [cfg.domains] 輸入整組置換之 domain { extract? }(須合成員表 EXTRACT_DOMAIN_MEMBERS;同時作用於管線與 info())
- * @param {Boolean|Function} [cfg.conceptFold] 輸入概念鍵之字形折疊：false 停用、函數自訂、true 內建繁簡折疊、未給依語言設定(中文折、其他不折)
+ * @param {Boolean|Function} [cfg.conceptFold] 輸入概念鍵之字形折疊：false 停用、函數自訂、true 內建繁簡折疊、未給依語言設定(中文折、其他不折);
+ *   屬行程共用之設定:同一行程只能有一組,後建構者之設定對先前之實例同樣生效(建構失敗者不改)
  * @param {Object} [cfg.ai] 輸入 AI 調度層覆寫(鍵見 core/extractSettings 之 EXTRACT_AI_SCHEMA；席位在 extract 段)
  * @param {Object} [cfg.extract] 輸入提煉設定覆寫(鍵見 core/extractSettings 之 EXTRACT_SCHEMA)
  * @param {Number} [cfg.scheduleLimitMin] 輸入排程執行上限分鐘數，時間預算與鎖陳舊期限由此推導
@@ -125,7 +127,7 @@ const AI_NEED = Object.freeze(['getWkf', 'seatSpec', 'recordCall'])
  * @param {Object} [cfg.aiOptions] 輸入內建調度層之建構選項(安裝端之資產 { providerPick?, exes?, persistStore?, usageCounter? };鍵見抓取套件之 AI_OPTIONS_KEYS),
  *   注入 aiAdapter 時不用
  * @param {Array} [cfg.stages] 輸入整組自訂之子階段陣列({ name, run(ctx) })，給了即取代內建子階段(與 stageOpts 擇一)
- * @param {Object} [cfg.stageOpts] 輸入內建子階段之 opt { extract }(含 tap)
+ * @param {Object} [cfg.stageOpts] 輸入內建子階段之 opt { extract }(含 tap;不收 domain——管線與 info()、符合度掃描、維運函數須用同一份,改給 cfg.domains.extract)
  * @param {Object} [cfg.lmdb] 輸入 { WOrm?, path?(預設 dirs.db), db?(預設 'knowledge'), cls?(集合名覆寫) }
  * @param {Boolean|String} [cfg.docs=false] 輸入文件集合(抓取套件寫入):true 或集合名 → 唯讀開啟
  * @param {Function} [cfg.logFactory] 輸入日誌工廠 () => logger，預設每輪一檔 log/<day>/<stamp>-run.log
@@ -165,10 +167,22 @@ export function createKnowledgeExtract(cfg = {}) {
     const prompts = resolvePromptsCfg(cfg.prompts, EXTRACT_PROMPT_SIGS)
     // 提煉執行期件(extractRuntime;與他總組裝同一份):資料、詞彙、概念鍵之折疊、提煉與關聯之 domain(cfg.prompts 覆寫提示詞、cfg.domains 整組置換)、
     //   啟用之檢定標準之檢核、詞彙之警告——設定錯誤一律於此拋
-    const rt = createExtractRuntime(cfg, settings, { prompts, domains: cfg.domains })
+    //   折疊為行程內共用:留到本函數之檢核全部通過時才套用(建構失敗者不改到既有實例之設定)
+    let applyFold
+    const rt = createExtractRuntime(cfg, settings, {
+        prompts,
+        domains: cfg.domains,
+        [DEFER_FOLD]: (apply) => {
+            applyFold = apply
+        },
+    })
 
     // ── 其餘 cfg 鍵之形狀(先於 AI 組裝:設定形狀錯誤的訊息不該被席位檢核搶先)──
     checkStageConfig(cfg.stages, cfg.stageOpts, EXTRACT_TAP_STAGE_KEYS)
+    // 子階段自帶之 domain 只作用於該段:info()、符合度掃描與取自 info() 之維運函數仍為另一份,核心以此寫、以彼判
+    for (const k of EXTRACT_TAP_STAGE_KEYS) {
+        if (cfg.stageOpts?.[k]?.domain !== undefined) throw new Error(`cfg.stageOpts.${k}.domain 不可給：管線與 info()、符合度掃描、維運函數須用同一份 domain，請改給 cfg.domains.extract`)
+    }
     // 選開之集合(檔頭【集合】:只有 docs)
     const optional = {
         docs: { value: cfg.docs, label: '文件' },
@@ -243,6 +257,9 @@ export function createKnowledgeExtract(cfg = {}) {
         },
         afterRun,
     })
+
+    // 全部檢核通過:套用概念鍵之折疊
+    applyFold()
 
     return {
         run,

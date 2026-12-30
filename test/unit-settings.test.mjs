@@ -25,7 +25,7 @@ import {
 } from '../src/core/extractSettings.mjs'
 import { AI_SCHEMA, seatProblem } from '../src/core/capturePackage.mjs'
 import { SUMMARIZE_AI_DEFAULT } from '../src/core/summarizePackage.mjs'
-import { SETTING_TYPES, SEAT_KEYS, showSettingValue, AI_DEFAULT, msgOf } from './tools/captureForTest.mjs'
+import { SETTING_SAMPLES, SETTING_TYPES, SEAT_KEYS, showSettingValue, AI_DEFAULT, msgOf } from './tools/captureForTest.mjs'
 
 const RS = (cfg) => resolveExtractSettings(cfg)
 
@@ -121,18 +121,9 @@ const INSTALLER = {
 /** 合格之 3+3 席位(與預設不同) */
 const SEATS_OK = { drafters: [{ use: 'x:a' }, { use: 'x:b' }, { use: 'x:c' }], integrate: { use: 'x:d' }, audit: { use: 'x:e' }, revise: { use: 'x:f' }, accept: { use: 'x:g' } }
 
-// 各型別之邊界樣本(合格樣本須通過型別判準、不合格樣本須不通過——判準取抓取套件與本段之型別表,樣本先經其篩過再用;各型別須至少各留一個)
+// 各型別之邊界樣本:共用型別取抓取套件之 SETTING_SAMPLES(四套件同一份),本段之型別列於此
 const SAMPLES = {
-    pint: { valid: [7, 8], invalid: [0, -1, 1.5, '5', NaN, null, Infinity] },
-    ptimer: { valid: [7, 8, 2147483647], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 2147483648] },
-    p0int: { valid: [7, 8], invalid: [-1, 1.5, '5', NaN, null] },
-    p0num: { valid: [0, 1.5, 7], invalid: [-1, '5', NaN, null, Infinity] },
-    growth: { valid: [1, 1.5, 4], invalid: [0.5, 0, -1, '2', NaN, Infinity, null] }, // 冷卻加長倍率:≥ 1 之有限數(抓取套件 SETTING_TYPES.growth)
-    bool: { valid: [true, false], invalid: ['true', 1, 0, null] },
-    objArr: { valid: [[{ id: 'x' }], [{ a: 1 }, { b: 2 }]], invalid: [{}, [1], ['x'], 'x', null] },
-    timeouts: { valid: [{ 'x:y': 1000 }], invalid: [{ a: 0 }, { a: 1.5 }, { a: '5' }, [], 'x', null] },
-    pools: { valid: [{ oc: { log: 'auto' } }, { oc: { log: 'auto', resetUtcHour: 0 } }], invalid: ['x', [], null, 1, { xx: {} }, { oc: { resetUtcHour: 24 } }] },
-    limits: { valid: [{ 'x:y': 30000 }, { a: 1 }], invalid: [{ a: 0 }, { a: 1.5 }, { a: '5' }, [], 'x', null] },
+    ...SETTING_SAMPLES,
     relationTypes: { valid: ['conflict', 'linked', 'all'], invalid: ['bogus', 'ALL', '', null, 1, true] },
     categoryFallback: { valid: [null, false, { minNotes: 3 }, { minNotes: 3, minGain: 2 }, {}], invalid: [true, 'x', [], { bogus: 1 }, { minNotes: 0 }, { minGain: 1.5 }, 0] },
     extractSeats: {
@@ -143,11 +134,10 @@ const SAMPLES = {
             { ...SEATS_OK, integrate: { use: 'x:d', timeout: 1 } }, { ...SEATS_OK, audit: { use: 5 } }, { ...SEATS_OK, drafters: [{ use: 'x:a', fallback: 'x:b' }, { use: 'x:b' }, { use: 'x:c' }] },
         ],
     },
-    seatOrNull: { valid: [{ use: 'x:y' }, null, { use: 'x:y', fallback: ['a:b'] }], invalid: ['x', {}, { use: '' }, { use: 5 }, 0, false, [], { use: 'x:y', typo: 1 }, { use: 'x:y', timeoutMs: 0 }] },
 }
 
 /**
- * 某型別之樣本(經型別判準篩過)
+ * 某型別之樣本(每一個先經型別判準核對:樣本與判準不符即紅,不略過)
  *
  * @param {String} type 輸入型別名
  * @returns {Object} 回傳 { valid:Array, invalid:Array }
@@ -157,7 +147,8 @@ function samplesOf(type) {
     const s = SAMPLES[type]
     assert.ok(t, `型別「${type}」須在抓取套件之 SETTING_TYPES 或 EXTRACT_SETTING_TYPES`)
     assert.ok(s, `型別「${type}」缺邊界樣本(新增型別須補 SAMPLES)`)
-    return { valid: s.valid.filter((v) => t.test(v)), invalid: s.invalid.filter((v) => !t.test(v)) }
+    assert.deepEqual([s.valid.map((v) => t.test(v)), s.invalid.map((v) => t.test(v))], [s.valid.map(() => true), s.invalid.map(() => false)], `型別「${type}」之樣本與判準不符`)
+    return s
 }
 
 const SECTIONS = [
@@ -493,6 +484,9 @@ describe('unit-settings', function() {
             assert.deepEqual(Object.values(extractSeatsOf(all)).slice(7).map((x) => x.use), ['x:p1', 'x:p2', 'x:p3'])
             assert.deepEqual(Object.keys(extractSeatsOf(RS({ extract: { standards: { ai: { second: seat('p2') } } } }))).slice(7), ['extract.standards.ai.second'])
             assert.deepEqual([extractSeatsOf({}), extractSeatsOf(null)], [{}, {}], '無 extract 段 → 空')
+            // 規則(extractSeatsOf 之 @throws):給了而不合格者拋,不當成未設(當成未設即不受席位檢核)
+            for (const bad of [{ use: 5 }, {}, 'x', { use: 'x:y', typo: 1 }]) assert.throws(() => extractSeatsOf({ extract: { ai: { audit: bad } } }), /extract\.ai\.audit/, JSON.stringify(bad))
+            assert.deepEqual(extractSeatsOf({ extract: { ai: { audit: null } } }), {}, 'null 為未設')
         })
 
         it('extractSeatHintsOf:起草三席之首選三家不同與否、審計／終審之首選與起草／整合同家與否(只提示;字樣逐字)', () => {

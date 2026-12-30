@@ -10,7 +10,6 @@ import path from 'node:path'
 import { ANN, fixedClock, mkEnvIn, runStage, scriptAi, seedCore } from './tools/extractKit.mjs'
 import { tmpRoot, removeRoots } from './tools/extractTestKit.mjs'
 import { cmpTime, intOr, numOr } from '../src/core/readValues.mjs'
-import { entryExists } from '../src/core/entryExists.mjs'
 import { uniquePathOf } from '../src/core/uniquePath.mjs'
 import { createExtractDomain } from '../src/domain/extractDomain.mjs'
 import { EXTRACT_DEFAULT } from '../src/core/extractSettings.mjs'
@@ -20,7 +19,7 @@ import { ES_CASE_STDS, esPageSizeOf } from '../src/standards/esCases.mjs'
 import { bracketRefs, guardOps, rewriteTextFields, textFieldsOf } from '../src/standards/opGuards.mjs'
 import { packOrphanPages, runOrphanCheck } from '../src/standards/orphanCheck.mjs'
 import { normalizeDelta } from '../src/standards/parse.mjs'
-import { conflictGoneOf, pickRecheck, recheckDue, recheckItemsOf } from '../src/standards/recheck.mjs'
+import { RECHECK_REASONS, conflictGoneOf, pickRecheck, recheckDue, recheckItemsOf } from '../src/standards/recheck.mjs'
 import { packSupportPages, runSupportCheck, SUPPORT_PAGE_CHARS } from '../src/standards/supportCheck.mjs'
 import { runSupportRevise } from '../src/standards/supportRevise.mjs'
 import { pickStock } from '../src/standards/supportStock.mjs'
@@ -90,11 +89,14 @@ describe('unit-extract-values', function() {
             assert.deepEqual([pickRecheck(items, 3).ids, pickRecheck([...items].reverse(), 3).ids], [['none', 'e', 'l'], ['none', 'e', 'l']])
             // 同一瞬間(寫法不同)、或皆無時刻者依 id:取前幾項時不隨輸入次序而變
             const [ea, za] = [new Date(Date.parse(EARLY)).toISOString(), EARLY]
-            for (const reason of ['conflict', 'partner']) {
+            for (const reason of Object.values(RECHECK_REASONS)) {
                 for (const [p, q] of [[ea, za], [za, ea], [undefined, undefined]]) {
                     const tie = [{ id: 'b', reason, at: p }, { id: 'a', reason, at: q }]
                     assert.deepEqual([pickRecheck(tie, 1).ids, pickRecheck([...tie].reverse(), 1).ids], [['a'], ['a']], `${reason} ${p} ${q}`)
                 }
+                // 各理由於同一理由內皆舊到新(內容變更、重送之項無時刻,只依 id)
+                const aged = [{ id: 'a', reason, at: LATE }, { id: 'b', reason, at: EARLY }]
+                assert.deepEqual([pickRecheck(aged, 2).ids, pickRecheck([...aged].reverse(), 2).ids], [['b', 'a'], ['b', 'a']], reason)
             }
             const s = { claims: [{ id: 'C1', status: 'active', sources: ['p', 'q'] }], disputes: [{ id: 'D1', status: 'open', sides: [{ sources: ['p'] }] }], seenConflicts: ['e1'] }
             const notes = (p, q) => new Map([['p', { id: 'p', createdAt: p }], ['q', { id: 'q', createdAt: q }]])
@@ -432,29 +434,6 @@ describe('unit-extract-values', function() {
             assert.deepEqual([store.snapshot('none', 'rollback', 'T1'), store.guardManualEdit(`${TMP}/unsure/none.md`, ['h'], 'T1', dir), store.guardManualEdit(md, [], 'T1', dir), store.guardManualEdit(md, [mdHashOf('手改')], 'T1', dir)], ['', '', '', ''])
             // 未給副本之目錄者存於 md 旁
             assert.equal(path.resolve(store.guardManualEdit(md, [mdHashOf('原')], 'T1')), path.resolve(`${TMP}/unsure/k.T1.manual.txt`))
-        })
-
-        it('entryExists:未載路徑者為沒有,檔與夾皆為有;讀不到者拋,未給名稱者以[檔案]稱之,原錯誤為 cause', () => {
-            const dir = `${TMP}/entry`
-            const file = `${dir}/a.txt`
-            assert.equal(entryExists(file), false)
-            fs.mkdirSync(dir, { recursive: true })
-            fs.writeFileSync(file, 'x')
-            assert.deepEqual([undefined, null, '', file, dir].map((x) => entryExists(x)), [false, false, false, true, true])
-            const real = fs.lstatSync
-            let err = Object.assign(new Error('EIO: 注入之故障'), { code: 'EIO' })
-            fs.lstatSync = () => {
-                throw err
-            }
-            try {
-                assert.throws(() => entryExists(file), (e) => e.message.startsWith('檔案讀不到（') && !!e.cause)
-                err = new Error('長'.repeat(500)) // 不帶錯誤碼者為原文
-                assert.throws(() => entryExists(file), /^Error: 檔案讀不到（長{160}\.{3}）$/, '原因截為 160 字')
-                assert.throws(() => entryExists(file, '記錄檔'), (e) => e.message.startsWith('記錄檔讀不到（') && !!e.cause)
-            }
-            finally {
-                fs.lstatSync = real
-            }
         })
 
         it('uniquePathOf:未占用者用原名;已占用者依序取第一個空號', () => {

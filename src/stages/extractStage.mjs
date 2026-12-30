@@ -40,6 +40,8 @@ import { EXTRACT_SETTING_TYPES, extractFeatureProblems, extractPickOf, extractRe
 import { extractStatInit } from '../logContract.mjs'
 import { isReady, orphanNotes, pickCategories, pickConcepts } from '../stores/conceptSelection.mjs'
 import { createContentCache, createNoTopCache, saveNoTopCache } from '../stores/contentCache.mjs'
+import { edgesTouchingOf } from '../stores/coreIndex.mjs'
+import { citedNotesOf } from '../stores/coreState.mjs'
 import { coreAuxDirs, coreStoreOf } from '../stores/coreStore.mjs'
 import { ATTEMPTS_FILE, CONTENT_CACHE_FILE, EDGE_SEEN_FILE, EXTRACT_LEDGER_SHAPES, IMPACT_RETRY_FILE, NO_TOP_CACHE_FILE, readLedgerJson } from '../stores/extractFiles.mjs'
 import { ES15, EXTRACT_API_HINT, parseItemOid } from '../stores/extractHolds.mjs'
@@ -97,9 +99,9 @@ export function extractPromptId(domain, seats) {
  * @throws {Error} opt 給了而非一般物件時拋出(建立時);minNotes、notesPerTarget(正整數)、parallel、minRemainingMs(非負整數)、categoryFallback、shouldStop、deadline 給了而無效時拋出(建立時;訊息「invalid opt.<鍵>: must be
  *   <種類>」);執行期 settings.extract.ai 不是 3+3 席位(見 extractSeatsProblem)、或 settings.extract 未經解析(缺鍵或型別不合;見 extractResolvedProblem)時拋出
  * @example
- * need test in nodejs.
- *
  * const stage = stageExtract({ minNotes: 2 })
+ * console.log(stage.name, typeof stage.run)
+ * // => extract function
  */
 export function stageExtract(opt = {}) {
 
@@ -320,9 +322,11 @@ export function stageExtract(opt = {}) {
                 }
             }
             // 重審項之單一算法(維護之統計、選篇共用;standards/recheck 之 recheckItemsOf)
+            const conflictsTouching = edgesTouchingOf(env.relEdges)
             env.recheckItemsFor = (s, coreId) => recheckItemsOf(s, {
                 notesById: env.notesById,
-                conflictEdges: env.relEdges,
+                conflictEdges: conflictsTouching(citedNotesOf(s)),
+                conflictIds: env.conflictIds,
                 keyOf: (nid) => env.contentCache.keyOf(env.notesById.get(nid)),
                 version: env.contentCache.enabled ? env.contentCache.version : '',
                 conflictEvents: env.conflictEvents,

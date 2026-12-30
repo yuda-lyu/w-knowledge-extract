@@ -192,9 +192,9 @@ function notePartialStop(msg, ctx, concept, r) {
  *
  * @returns {Object} 回傳 defineMw 產物
  * @example
- * need test in nodejs.
- *
  * const chain = [mwLoadState(), mwSelectNotes({ notesPerTarget: 3 }), mwPass(), mwRenderState(), mwPersistState()]
+ * console.log(chain.map((mw) => mw.name))
+ * // => [ 'loadState', 'selectNotes', 'pass', 'renderState', 'persistState' ]
  */
 export const mwLoadState = () => defineMw({
     name: 'loadState',
@@ -287,9 +287,8 @@ export const mwLoadState = () => defineMw({
  * @returns {Object} 回傳 defineMw 產物
  * @throws {Error} opt 給了而非一般物件、notesPerTarget 給了而非正整數時拋出(建立時)
  * @example
- * need test in nodejs.
- *
- * const mw = mwSelectNotes({ notesPerTarget: 3 })
+ * console.log(mwSelectNotes({ notesPerTarget: 3 }).name)
+ * // => selectNotes
  */
 export const mwSelectNotes = (opt = {}) => selectNotesOf(countOf(strictReader('mwSelectNotes', opt), 'notesPerTarget', null))
 
@@ -421,9 +420,8 @@ const selectNotesOf = (notesPerTarget) => defineMw({
  *
  * @returns {Object} 回傳 defineMw 產物
  * @example
- * need test in nodejs.
- *
- * const mw = mwPass()
+ * console.log(mwPass().name)
+ * // => pass
  */
 export const mwPass = () => defineMw({
     name: 'pass',
@@ -747,6 +745,7 @@ export const mwPass = () => defineMw({
         // 型別計數(core/rejectKinds 之 passKindStats):各組之和等於其總數(opsRejected、guardRejected、patchBlocked、integrateRejected;終審剔除與存疑見 logVerdicts);
         //   日誌行之碼與此同源
         for (const [key, n] of Object.entries(passKindStats(r))) count(msg, key, n)
+        count(msg, 'integrateRestored', st.integrateRestored || 0)
         // 檢定標準之納入閘(standards/opStandards):交修訂之程式意見數、定稿仍不合而不採之操作數(待審裁決之不採另計)
         count(msg, 'stdIssues', st.stdIssues || 0)
         count(msg, 'stdRejected', st.stdRejected || 0)
@@ -882,9 +881,8 @@ function logVerdicts(v, ops, t, msg, ctx) {
  *
  * @returns {Object} 回傳 defineMw 產物
  * @example
- * need test in nodejs.
- *
- * const mw = mwRenderState()
+ * console.log(mwRenderState().name)
+ * // => renderState
  */
 export const mwRenderState = () => defineMw({
     name: 'renderState',
@@ -904,9 +902,8 @@ export const mwRenderState = () => defineMw({
  *
  * @returns {Object} 回傳 defineMw 產物
  * @example
- * need test in nodejs.
- *
- * const mw = mwPersistState()
+ * console.log(mwPersistState().name)
+ * // => persistState
  */
 export const mwPersistState = () => defineMw({
     name: 'persistState',

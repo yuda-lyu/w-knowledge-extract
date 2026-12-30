@@ -45,9 +45,12 @@ export function coreLedgerKeyOf(c) {
  * @param {Object} [o={}] 輸入 { stamp?:String(隔離檔名之時戳), log?:{ warn }(壞檔之告警) }
  * @returns {Object} 回傳 { data, entry(key), save(), remove(key)→Boolean }
  * @example
- * need test in nodejs.
- *
- * const ledger = createExtractLedger(`${dirs.state}/extract-attempts.json`, { stamp: '20261102', log })
+ * const file = path.join(dirs.state, ATTEMPTS_FILE)
+ * const ledger = createExtractLedger(file, { stamp: '20261102000000', log })
+ * ledger.data['concept|黑洞'] = { tries: 1 }
+ * ledger.save()
+ * console.log(createExtractLedger(file).data)
+ * // => { 'concept|黑洞': { tries: 1 } }
  */
 export function createExtractLedger(file, o = {}) {
     const data = readLedgerJson(file, { shape: EXTRACT_LEDGER_SHAPES.attempts, stamp: o?.stamp, log: o?.log }) || {}

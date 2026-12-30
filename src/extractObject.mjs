@@ -100,8 +100,6 @@ export function extractSummaryOf(reports) {
  * @returns {Object} 回傳階段物件 { name, onError, when?, timeoutMs?, always?, run(ctx) }
  * @throws {Error} 平鋪 tap 與 opt.extract.tap 同錨點皆給 replace、或 tap 對不上錨點時拋出
  * @example
- * need test in nodejs.
- *
  * let obj = createExtractObject({ extract: { parallel: 2 } })
  * console.log(obj.name)
  * // => 提煉

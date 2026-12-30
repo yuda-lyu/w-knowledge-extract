@@ -47,13 +47,15 @@ const crashOf = (s) => s.claims.find((c) => c.text.includes('崩潰'))
 
 describe('unit-extract-workflow', function() {
 
-    it('guardOps 正體(ES3 v2;與 SS3 同一定義 FOREIGN_SPAN_RE):文字欄之簡體只轉違規處並記旗標;網址內之字不轉、不計(轉了即壞連結)', () => {
+    it('guardOps 正體(ES3 v3;與 SS3 同一定義 FOREIGN_SPAN_RE):文字欄之簡體只轉違規處並記旗標;網址內之字不轉、不計(轉了即壞連結),緊接於網址之後之本文照轉', () => {
         const s = baseState()
         const g = guardOps([{ op: 'add', kind: 'rule', text: '动量之后見 https://x.test/数据', sources: ['N1'], ...ANN }], { state: s })
         assert.equal(g.ops[0].text, '動量之後見 https://x.test/数据')
         assert.ok(g.flagged.some((f) => f.flag === 'simplified'))
         const u = guardOps([{ op: 'add', kind: 'rule', text: '詳見 https://x.test/数据 之說明', sources: ['N1'], ...ANN }], { state: s })
         assert.deepEqual([u.ops[0].text, u.flagged.some((f) => f.flag === 'simplified')], ['詳見 https://x.test/数据 之說明', false], '只有網址內有簡體 → 不計、不轉')
+        const w = guardOps([{ op: 'add', kind: 'rule', text: '詳見https://x.test/a之后动量减弱', sources: ['N1'], ...ANN }], { state: s })
+        assert.deepEqual([w.ops[0].text, w.flagged.some((f) => f.flag === 'simplified')], ['詳見https://x.test/a之後動量減弱', true], '網址英數字之後緊接之中文為本文')
     })
 
     it('正常路徑:三席起草(一席失敗)→ 整合(via)→ 審計無意見略過修訂 → 終審 → 套用;新增、確認、交代、證據', async () => {
@@ -465,6 +467,76 @@ describe('unit-extract-workflow', function() {
         assert.equal(paramOf(r).claim, '', '不掛主張')
     })
 
+    // ── 計數由零起(一項計數只記做過之步驟) ──
+    it('起草之前即截止:各計數皆為 0——沒有做過之步驟不得有次數', async () => {
+        const r = await run(baseState(), fakeAi({}), { candidates: [{ seat: 'a1', provider: 'p', ops: [] }], shouldStop: () => true })
+        assert.deepEqual([r.ok, r.stopped, r.calls.length], [false, true, 0])
+        assert.deepEqual(r.stats, { candidates: 0, integrated: 0, integrateRejected: 0, integrateRejectedBy: {}, integrateRestored: 0, guardRejected: 0, guardBy: {}, issues: 0, stdIssues: 0, stdRejected: 0, patch: { ok: 0, blocked: 0 }, reviseBlockedBy: {}, verdictBlocked: 0, closure: 0 })
+    })
+
+    // ── 整合員略去候選已指之選填目標(param_add 之 claim、supersede 之 by;EXT-28):補回並計數,值不一者拒收 ──
+    const noClaim = { op: 'param_add', name: '持續期間', value: '12 個月', sources: ['N1'], via: ['a1_2', 'a2_2'] }
+    it('整合員略去候選已指之 claim → 補回合併後之目標,參數掛在新主張上;計入 stats.integrateRestored、trace 與日誌行,不計入拒收', async () => {
+        const lines = []
+        const r = await run(baseState(), fakeAi({ d1: mergeSeat, d2: mergeSeat, d3: 'fail', int: { ops: [mergeAdd('g'), noClaim], skipped: [] }, aud: { issues: [] }, acc: keepAll }), { log: (m) => lines.push(m) })
+        assert.equal(r.ok, true, r.error)
+        assert.equal(paramOf(r)?.claim, r.state.claims.find((c) => c.text === MERGE_TEXT).id)
+        assert.deepEqual([r.stats.integrateRestored, r.stats.integrateRejected, r.stats.integrateRejectedBy], [1, 0, {}])
+        assert.deepEqual(r.trace.integrateRestored, [{ op: 'param_add', key: 'claim', value: '@g' }])
+        assert.deepEqual(lines.filter((l) => l.startsWith('提煉整合補回[')), ['提煉整合補回[動量]：param_add 之 claim＝@g（整合員未給，依所引候選）'])
+        const kept = await mergeRun([mergeAdd('g'), mergeDep('@g', ['a1_2', 'a2_2'])])
+        assert.deepEqual([kept.stats.integrateRestored, 'integrateRestored' in kept.trace], [0, false], '輸出已給者不計')
+    })
+
+    it('整合員略去 claim 而所引候選各指不同之主張 → 整合拒收(target-mismatch),不擇一掛上', async () => {
+        const s = baseState()
+        const [a, b] = [c1Of(s), crashOf(s)]
+        const seat = (c) => ({ ops: [mergeSeat.ops[0], { ...mergeSeat.ops[1], claim: c.id }], skipped: [] })
+        const r = await run(s, fakeAi({ d1: seat(a), d2: seat(b), d3: 'fail', int: { ops: [mergeAdd('g'), noClaim], skipped: [] }, aud: { issues: [] }, acc: keepAll }))
+        assert.equal(r.ok, true, r.error)
+        assert.deepEqual([r.stats.integrateRejectedBy, r.stats.integrateRestored, paramOf(r)], [{ 'target-mismatch': 1 }, 0, undefined])
+        assert.match(r.trace.integrateRejected[0].reason, new RegExp(`^未給目標 claim，而所引候選之值不一（${a.id}、${b.id}）`))
+    })
+
+    it('整合員略去取代者(supersede 之 by)→ 補回,舊主張記得由哪一條取代', async () => {
+        const s = baseState()
+        const old = s.claims.find((c) => c.text.includes('交易成本'))
+        const sup = { op: 'supersede', id: old.id, reason: '新研究推翻', validPeriod: '較早之研究', sources: ['N1'] }
+        const seat = { ops: [mergeSeat.ops[0], { ...sup, by: '@g' }], skipped: [] }
+        const r = await run(s, fakeAi({ d1: seat, d2: seat, d3: 'fail', int: { ops: [mergeAdd('g'), { ...sup, via: ['a1_2', 'a2_2'] }], skipped: [] }, aud: { issues: [] }, acc: keepAll }))
+        assert.equal(r.ok, true, r.error)
+        const got = findItem(r.state, old.id).item
+        assert.deepEqual([got.status, got.supersededBy], ['superseded', r.state.claims.find((c) => c.text === MERGE_TEXT).id], JSON.stringify(r.rejected))
+    })
+
+    it('程式聯集:代表席漏寫 claim 而另一席已指 → 參數仍掛在合併後之新主張上', async () => {
+        const r = await orphanRun(null, { d2: mergeSeat, extra: { integrate: 'program' } })
+        assert.equal(r.ok, true, r.error)
+        assert.equal(paramOf(r)?.claim, r.state.claims.find((c) => c.text === MERGE_TEXT).id)
+    })
+
+    // ── 整合輸出之操作皆不成形(非物件)——有候選而一條都收不進,等同整合全數拒收 ──
+    it('整合輸出只有不成形之操作(全部丟棄)→ 改用程式聯集,候選知識照收、略過取各候選皆略過者;不計入 integrateRejected(只計成形而被拒者),丟棄數在 trace', async () => {
+        for (const ops of [['x', 3], [null], [[], 'y']]) {
+            const r = await run(baseState(), fakeAi({ d1: mergeSeat, d2: mergeSeat, d3: 'fail', int: { ops, skipped: [] }, aud: { issues: [] }, acc: keepAll }))
+            assert.equal(r.ok, true, r.error)
+            assert.ok(r.state.claims.some((c) => c.text === MERGE_TEXT), JSON.stringify(ops))
+            assert.deepEqual([r.stats.integrated, r.stats.integrateRejected, r.stats.integrateRejectedBy, r.trace.integrateDropped], [2, 0, {}, ops.length])
+            assert.deepEqual(r.degrade, ['整合輸出皆不成形：改用程式聯集'])
+            assert.deepEqual(r.coverage.uncovered, ['n2'], 'N1 已用;N2 未交代者下輪重送')
+        }
+    })
+
+    it('整合員明確回空清單、或只回略過 → 依其所回,不改用聯集;部分不成形而有合格者 → 只收合格者', async () => {
+        const go = (int) => run(baseState(), fakeAi({ d1: mergeSeat, d2: mergeSeat, d3: 'fail', int, aud: { issues: [] }, acc: keepAll }))
+        for (const int of [{ ops: [], skipped: [] }, { ops: ['x'], skipped: [{ note: 'N1', reason: '離題' }] }]) {
+            const r = await go(int)
+            assert.deepEqual([r.stats.integrated, r.degrade.filter((d) => d.includes('程式聯集'))], [0, []], JSON.stringify(int))
+        }
+        const part = await go({ ops: ['x', mergeAdd('g')], skipped: [] })
+        assert.deepEqual([part.stats.integrated, part.trace.integrateDropped, part.degrade], [1, 1, []])
+    })
+
     it('起草席漏寫必填目標欄位(retract 缺 id,格式不合之候選,試套已拒):整合員替它補上既有編號 → 仍被整合驗證拒收(理由字樣不變),既有主張不被撤回(不放寬至必填欄)', async () => {
         // 規則:validateVia JSDoc「選填欄(claim、by)之外,目標照舊逐條比對」——整合員不得替破壞性操作(retract)自訂目標;未限縮前此補上會通過整合驗證,終審 keepAll 即撤回既有主張
         const s = baseState()
@@ -524,6 +596,16 @@ describe('unit-extract-workflow', function() {
         assert.equal(prog.stats.reusedCandidates, true)
         assert.equal(prog.degrade.length, 0, '程式整合是指定之整合方式,不是降級')
         assert.equal(prog.applied.filter((a) => a.op === 'add').length, 1, '兩份相同候選合為一條')
+    })
+
+    it('candidates 沿用前次起草者依現況重新試套:前次留下之試套標記不沿用,現況可套用者照收', async () => {
+        const op = { op: 'add', kind: 'rule', text: '動量報酬可持續 3 到 12 個月', sources: ['N1'], ...ANN }
+        const marked = [1, 2].map((seat) => ({ seat, provider: `p${seat}`, ops: [{ ...op, _trial: '前次之拒收理由', _trialKind: 'item-not-found' }], skipped: [] }))
+        const r = await run(baseState(), fakeAi({ aud: { issues: [] }, acc: keepAll }), { integrate: 'program', candidates: marked })
+        assert.equal(r.ok, true, r.error)
+        assert.equal(r.applied.filter((a) => a.op === 'add').length, 1)
+        assert.ok(r.trace.cands.every((c) => c.ops.every((x) => !('_trial' in x) && !('_trialKind' in x))), JSON.stringify(r.trace.cands))
+        assert.equal(marked[0].ops[0]._trial, '前次之拒收理由', '不改呼叫端所給之物件')
     })
 
     it('裸寫之既有條目編號補〔〕:只收 C／D／P 且須既有;Q、已加括號、不存在者不動', () => {

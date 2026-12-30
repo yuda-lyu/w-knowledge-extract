@@ -9,14 +9,15 @@
 // 【呼叫端負責】cfg 之鍵集檢核(含 cfg.data、cfg.prompts 之鍵)、設定解析(resolveExtractSettings 或同形之設定)、AI 調度層與本機網路判斷、
 //   集合之開關與每輪管線——提煉以外之件不在此。本函數**不檢 AI 調度層**(工作流入口之有無屬組裝者:測試或他總組裝可給無工作流入口之替身)。
 // 【生效之 domain 只有一份】回傳之 domains 即每輪依賴之 deps.domains(extract、relate)與總組裝之 info().domains:管線、維運 API 與評分用同一套
-//   提示詞;子階段 opt.domain 仍可另給(屬自組)。提示詞覆寫(opt.prompts)作用於內建 domain;注入整組 domain(opt.domains.extract)者即不經提示詞
+//   提示詞;自組子階段者可另給 opt.domain(本套件之總組裝不收:其 cfg.stageOpts.extract.domain 即拋)。提示詞覆寫(opt.prompts)作用於內建 domain;注入整組 domain(opt.domains.extract)者即不經提示詞
 //   覆寫——兩者同給即拋(其一會靜默失效)。
 // 【domain 之注入只經 opt.domains】本函數不讀 cfg.domains:獨立總組裝把其 cfg.domains 交 opt.domains;他總組裝交其 cfg.domains 中屬本套件之子集
 //   (EXTRACT_DOMAIN_KEYS;無注入時 {})——不讀整份 cfg.domains,他工作之 domain 不會被誤認。
 // 【設定錯誤一律啟動期拋錯】檢定標準開啟而缺判定小組之必填席位或 domain 之對應成員(extractFeatureProblems;與提煉段之執行期同一判定、同一字樣)、
 //   注入之 domain 不合成員表(extractDomainShapeProblems)、詞彙表不合規格、關聯 domain 缺衝突型等成員——皆在建構期拋,不等到該段第一次執行才爆。
 // 【概念鍵之折疊為模組級單例】本函數以 cfg.conceptFold 之決定與詞彙表之概念改名／別名設定抓取套件之折疊(選題之概念分群讀之);同行程多個
-//   實例以最後建構者為準(同一份詞彙之多工作共用時,各工作設定之值相同)。
+//   實例以最後建構者為準(同一份詞彙之多工作共用時,各工作設定之值相同)。套用於全部檢核通過之後:建構失敗者不改到既有實例之設定
+//   (本套件之總組裝於執行期件之後另有檢核,經內部鍵 DEFER_FOLD 於建構完成時才套用;他總組裝於本函數返回前即已套用)。
 // 【他總組裝之接法】(與摘要、關聯套件之執行期件同一接法)他總組裝以自己解析之詞彙表取本套件之子集、以 EXTRACT_DOMAIN_KEYS 取其 cfg.domains 中
 //   屬本套件者、交其關聯之生效 domain:
 //     createExtractRuntime(cfg, settings, { vocab: pickExtractVocab(整份詞彙), domains: <屬本套件者> || {}, relateDomain: <關聯之生效 domain> })
@@ -28,12 +29,13 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
-import { given, checkKeys, resolveDirsCfg, applyConceptFold, promptOverridesOf, promptDomainConflicts, promptDomainOf, promptsForDomain, mergeDomains, resolveDataCfg, resolveLocale } from './core/capturePackage.mjs'
+import { given, checkKeys, resolveDirsCfg, conceptFoldsOf, applyConceptFold, promptOverridesOf, promptDomainConflicts, promptDomainOf, promptsForDomain, mergeDomains, resolveDataCfg, resolveLocale } from './core/capturePackage.mjs'
 import { createRelateDomain, pickRelateVocab, relateDomainNeedsOf } from './core/relatePackage.mjs'
 import { resolveExtractVocab, extractVocabWarningsOf } from './core/vocab/extractVocab.mjs'
 import { createExtractDomain, extractDomainShapeProblems, extractFeatureProblems, EXTRACT_PROMPT_SIGS, EXTRACT_DOMAIN_MEMBERS } from './domain/extractDomain.mjs'
-import { strictReader } from './core/extractOptions.mjs'
+import { DEFER_FOLD, strictReader } from './core/extractOptions.mjs'
 
 /**
  * 提煉所用之集合(對外名;提煉子階段與維運 API 讀寫者):筆記(摘要套件寫入;提煉寫其提煉端欄位)、核心記錄、邊庫(關聯套件寫入;提煉讀之)、
@@ -150,8 +152,6 @@ export function resolveExtractDirs(workDir, dirsCfg, extra = {}) {
  *   值非函數)、opt.domains 非物件或含不認得之鍵、提示詞覆寫與注入之 domain 同給、注入之 domain 缺恆必填之成員或不合成員表之形狀、
  *   關聯 domain 缺成員、檢定標準開啟而缺判定小組之必填席位或 domain 之對應成員時拋出
  * @example
- * need test in nodejs.
- *
  * let rt = createExtractRuntime({ data: { vocab: { domain: '天文學' } } }, resolveExtractSettings({}))
  * console.log(rt.vocab.domain, rt.domains.extract.claimKinds, rt.domains.relate.conflictType)
  * // => 天文學 [ 'principle', 'rule', 'pitfall', 'temporal' ] 衝突或反例
@@ -171,7 +171,9 @@ export function createExtractRuntime(cfg, settings, opt = {}) {
     const data = resolveExtractData(cfg.data)
     const vocabIn = rd.strict('vocab', data.vocab, isPlainObj, 'an object')
     const vocab = resolveExtractVocab(vocabIn)
-    const folds = applyConceptFold(cfg.conceptFold, vocab, locale)
+    // 折疊之型別先驗(訊息之先後不變),套用留到全部檢核通過之後;內建折疊之字典建構耗時,只於套用時建一次
+    const conceptFold = cfg.conceptFold
+    if (given(conceptFold) && typeof conceptFold !== 'boolean') conceptFoldsOf(conceptFold, locale)
 
     // ── 提煉 domain:內建工廠(詞彙、提示詞覆寫)→ 與注入者合併(生效之一份;注入者:恆必填之成員、成員表之形狀;依功能而必填者見下之功能檢核)──
     const prompts = promptOverridesOf(opt.prompts, EXTRACT_PROMPT_SIGS, 'createExtractRuntime')
@@ -199,7 +201,15 @@ export function createExtractRuntime(cfg, settings, opt = {}) {
 
     // ── 啟動期警告:詞彙(自訂內容類型而未給證據封頂;判安裝方原給之詞彙)──
     const warnings = [...extractVocabWarningsOf(vocabIn)]
-    return { data, vocab, locale, folds, domains: { extract, relate }, warnings }
+    const out = { data, vocab, locale, folds: null, domains: { extract, relate }, warnings }
+
+    // ── 概念鍵之折疊(檔頭【概念鍵之折疊為模組級單例】):本函數之檢核皆已通過;本套件之總組裝另有其後之檢核,交其於建構完成時呼叫 ──
+    const applyFold = () => {
+        out.folds = applyConceptFold(conceptFold, vocab, locale)
+    }
+    if (isfun(opt[DEFER_FOLD])) opt[DEFER_FOLD](applyFold)
+    else applyFold()
+    return out
 }
 
 export default {

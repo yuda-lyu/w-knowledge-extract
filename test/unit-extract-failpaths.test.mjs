@@ -1337,6 +1337,46 @@ describe('unit-extract-failpaths', function() {
         }
     })
 
+    it('⑨步 × 退避(存量、失撐):上次失敗者未滿 1 天之輪不排該步,滿 1 天之輪照排', async () => {
+        // 規則:extractSteps「失敗依退避(1、2、4 天)」——主核心亦須過退避才列入須檢
+        const STEPS = [
+            {
+                step: '存量',
+                concept: '存量退避',
+                kind: 'support',
+                due: 'stockDue',
+                setup: async (env) => {
+                    env.settings.extract.standards.supportStock.perRun = 10
+                },
+            },
+            {
+                step: '失撐',
+                concept: '失撐退避',
+                kind: 'orphan',
+                due: 'orphanDue',
+                setup: async (env, ids) => {
+                    await env.stores.notes.del(ids[0])
+                    tombstone(env, ids[0])
+                    await runStage(env, scriptAi({}), { shouldStop: STOP }, { clock: fixedClock('2026-10-01') })
+                    env.settings.extract.standards.orphanCheck.perRun = 1
+                },
+            },
+        ]
+        for (const [k, c] of STEPS.entries()) {
+            const notes = notesOf(`h${k}`, c.concept)
+            const env = mkEnv(notes)
+            panelSeats(env)
+            await runStage(env, scriptAi({ draft: draftAll }), {}, { clock: fixedClock('2026-10-01') })
+            await c.setup(env, notes.map((x) => x.id))
+            const led = ledgerOf(env)
+            const tried = { [`${c.kind}Tries`]: 1, [`${c.kind}LastTriedAt`]: '2026-10-01T12:00:00+08:00' }
+            fs.writeFileSync(`${env.dirs.state}/${ATTEMPTS_FILE}`, JSON.stringify({ ...led, [lkey(c.concept)]: { ...led[lkey(c.concept)], ...tried } }), 'utf8')
+            const dueOn = async (day) => (await runStage(env, scriptAi({}), { shouldStop: STOP }, { clock: fixedClock(day) })).report.detail[c.due]
+            assert.equal(await dueOn('2026-10-02'), 0, `${c.step}:退避期內`)
+            assert.ok(await dueOn('2026-10-03') > 0, `${c.step}:期滿`)
+        }
+    })
+
     // ══════════════════════════ ⑩ 失敗帳寫入失敗 ══════════════════════════
 
     it('⑩失敗帳寫入失敗(帳檔之位置於本輪中途被目錄占用):逐核心收尾與同義專步之寫帳皆告警「提煉：失敗帳寫入失敗」(須見)、本輪不中斷(兩核心照常落盤、report 照回);位置恢復後下輪照常寫帳', async function () {

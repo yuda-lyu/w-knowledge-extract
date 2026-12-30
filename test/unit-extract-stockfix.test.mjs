@@ -547,9 +547,12 @@ describe('unit-extract-stockfix', function() {
         })
 
         it('已不再違反之未結登錄:預演列 resolvable(本次掃到之主核心、該標準無違反亦無未能判定者;壞檔之核心不列)、套用結案並記結案列;回退復原為結案前之登錄(其後已被重開者不動)', async () => {
-            const env = mkEnv({ corrupt: true, holds: [openHold('core', 'core-b', 'ES3'), openHold('core', 'core-a', 'ES3'), openHold('core', 'core-c', 'ES3'), openHold('core', 'ghost', 'ES5')] })
+            const env = mkEnv({ corrupt: true, holds: [openHold('core', 'core-b', 'ES3'), openHold('core', 'core-a', 'ES3'), openHold('core', 'core-c', 'ES3'), openHold('core', 'core-d', 'ES3'), openHold('core', 'ghost', 'ES5')] })
+            // 丁為乙之同鍵分身(版次較低故非主核心),其狀態本身合格
+            createCoreStore({ dir: env.dirs.coreState }).save('core-d', simple('core-d', '乙'), { expectRev: null })
+            await env.stores.cores.insertNew([{ id: 'core-d', concept: '乙', version: 0, noteCount: 1, file: `${env.dirs.core}/core-d.md`, status: 'active' }])
             const p = await planCoreStockFix(env.deps, { at: AT })
-            assert.deepEqual(p.resolvable, [{ key: 'core:core-b:ES3', id: 'core-b', std: 'ES3' }], '甲仍違反、丙壞檔、ghost 非現存核心 → 不列')
+            assert.deepEqual(p.resolvable, [{ key: 'core:core-b:ES3', id: 'core-b', std: 'ES3' }], '甲仍違反、丙壞檔、丁非主核心、ghost 非現存核心 → 不列')
             const r = await applyCoreStockFix(env.deps, p, { at: AT })
             const h = await env.stores.holds.get('core:core-b:ES3')
             assert.deepEqual([r.resolved, h.status, h.how, r.counts.resolved], [['core:core-b:ES3'], 'resolved', '存量處置重掃已無此違反', 1])

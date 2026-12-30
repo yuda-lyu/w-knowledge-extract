@@ -203,9 +203,10 @@ export function esPagesOfCases(std, cases, o = {}) {
  * @param {*} data 輸入一席之回覆(各標準之 parseXxx 之產物,{ checks:[…] })
  * @returns {Map} 回傳 Map(項編號 → 票|PANEL_UNSURE|null)
  * @example
- * need test in nodejs.
- *
- * const votes = esVotesOf(page, { checks: [{ index: 1, verdict: 'supported', by: ['S1'], reason }] })
+ * const cs = [{ input: { a: { concept: '甲' }, b: { concept: '乙' } } }]
+ * const page = esPageOf('ES11', cs, { domain: createExtractDomain({}) })
+ * console.log(esVotesOf(page, { checks: [{ index: 1, verdict: 'different', reason: '兩者之定義與適用範圍皆不同' }] }))
+ * // => Map(1) { 1 => { verdict: 'different', reason: '兩者之定義與適用範圍皆不同' } }
  */
 export function esVotesOf(page, data) {
     const idx = new Set(page.indices)

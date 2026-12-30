@@ -128,9 +128,12 @@ export function extractLedgerCorruptTextOf(info, hint) {
  *   quarantine?:Boolean(預設 true), hint?:String(告警文之續行說明) }
  * @returns {Object|null} 回傳解析後之資料(缺檔或壞檔為 null)
  * @example
- * need test in nodejs.
- *
- * const data = readLedgerJson(`${dirs.state}/extract-attempts.json`, { shape: EXTRACT_LEDGER_SHAPES.attempts, stamp: '20261102', log })
+ * const file = path.join(dirs.state, ATTEMPTS_FILE)
+ * console.log(readLedgerJson(file, { shape: EXTRACT_LEDGER_SHAPES.attempts, stamp: '20261102000000', log }))
+ * saveLedgerJson(file, { 'concept|黑洞': { tries: 1 } })
+ * console.log(readLedgerJson(file, { shape: EXTRACT_LEDGER_SHAPES.attempts, stamp: '20261102000000', log }))
+ * // => null
+ * //   { 'concept|黑洞': { tries: 1 } }
  */
 export function readLedgerJson(file, o = {}) {
     return loadLedgerJson(file, {
@@ -155,9 +158,10 @@ export function readLedgerJson(file, o = {}) {
  * @returns {void} 無回傳值(原子寫檔;data 為 null 即刪檔)
  * @throws {Error} data 不能表為 JSON(undefined、函數、BigInt、循環參照)時拋出(invalid data: …;序列化所拋者為 cause),不動既有之檔;檔刪不掉或寫不進時拋出
  * @example
- * need test in nodejs.
- *
- * saveLedgerJson(`${dirs.state}/extract-attempts.json`, { cores: {} }, { pretty: true })
+ * const file = path.join(dirs.state, ATTEMPTS_FILE)
+ * saveLedgerJson(file, { 'concept|黑洞': { tries: 1 } }, { pretty: true })
+ * console.log(readLedgerJson(file))
+ * // => { 'concept|黑洞': { tries: 1 } }
  */
 export function saveLedgerJson(file, data, o = {}) {
     if (data === null) {

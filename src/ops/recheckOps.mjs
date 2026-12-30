@@ -3,7 +3,9 @@
 // 【唯讀】核心狀態走四態分流表(可讀者列其重審項:壞檔而上一版救得回者以上一版列——提煉段下輪即以之修復);不寫快取、不改狀態。
 
 import path from 'path'
-import { isMainCore } from '../stores/conceptSelection.mjs'
+import { liveCoresOf } from '../stores/conceptSelection.mjs'
+import { edgesTouchingOf, primaryIndexOf } from '../stores/coreIndex.mjs'
+import { citedNotesOf } from '../stores/coreState.mjs'
 import { coreStoreOf } from '../stores/coreStore.mjs'
 import { createContentCache } from '../stores/contentCache.mjs'
 import { RECHECK_REASONS, recheckItemsOf } from '../standards/recheck.mjs'
@@ -23,7 +25,7 @@ import { textValueOf as str } from '../core/capturePackage.mjs'
  * need test in nodejs.
  *
  * const rows = await previewRecheck({ stores, dirs, domain, relateDomain, settings })
- * console.log(rows.map((r) => r.core))
+ * console.log(rows.map((r) => r.id))
  */
 export async function previewRecheck(deps) {
     const { stores, dirs, domain, relateDomain } = deps
@@ -39,13 +41,16 @@ export async function previewRecheck(deps) {
     const conflictEvents = readConflictEvents(dirs.state)
     const cache = createContentCache(path.join(dirs.state, CONTENT_CACHE_FILE), domain)
     const store = coreStoreOf(dirs)
+    const { isPrimary } = primaryIndexOf(liveCoresOf(cores))
+    const touching = edgesTouchingOf(conflictEdges)
+    const conflictIds = new Set(conflictEdges.map((e) => e.id))
     const out = []
     for (const c of cores) {
-        if (!isMainCore(c, cores)) continue
+        if (!isPrimary(c) || (c.scope || 'concept') !== 'concept') continue
         // 四態分流表:可讀者照列(壞檔而上一版救得回者亦然:提煉段下輪即以之修復,預覽列出其重審項才與之相符);遺失、他版、救不回者略
         const r = store.loadUsable(c.id)
         if (!r.readable) continue
-        const items = recheckItemsOf(r.state, { notesById, conflictEdges, keyOf: (nid) => cache.keyOf(notesById.get(nid)), version: cache.enabled ? cache.version : '', conflictEvents, ...impact })
+        const items = recheckItemsOf(r.state, { notesById, conflictEdges: touching(citedNotesOf(r.state)), conflictIds, keyOf: (nid) => cache.keyOf(notesById.get(nid)), version: cache.enabled ? cache.version : '', conflictEvents, ...impact })
         const changed = [...new Set(items.filter((x) => x.reason === RECHECK_REASONS.changed).map((x) => x.id))]
         const conflicts = items.filter((x) => x.reason === RECHECK_REASONS.conflict).length
         const conflictGone = items.filter((x) => x.reason === RECHECK_REASONS.conflictGone).length

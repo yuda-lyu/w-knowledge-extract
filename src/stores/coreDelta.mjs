@@ -1362,10 +1362,10 @@ export function applyDelta(state, delta, ctx = {}) {
  * @param {Array} [opt.prev] 輸入前一版之待審項(待審裁決重存時狀態之待審已清空,由此取原登錄時刻與次數;未給取狀態現有之待審)
  * @returns {Object} 回傳 { state, queued:Integer, dropped:Array(被丟之待審) }
  * @example
- * need test in nodejs.
- *
- * const next = queuePendingReview(state, withheld, { at: '2026-09-01T00:00:00+08:00', reason: '終審漏裁決' })
- * console.log(next.pendingReview.length)
+ * const withheld = [{ resolved: { op: 'retract', id: 'C1', reason: '離題' }, sources: ['n-a'] }]
+ * const { state, queued } = queuePendingReview(emptyState(), withheld, { at: '2026-09-01T00:00:00+08:00', reason: '終審漏裁決' })
+ * console.log(queued, state.pendingReview.map((x) => [x.op.op, x.reason, x.tries]))
+ * // => 1 [ [ 'retract', '終審漏裁決', 0 ] ]
  */
 export function queuePendingReview(state, withheld, opt = {}) {
     if (!isobj(opt)) opt = {}
@@ -1494,11 +1494,10 @@ function skipReasonOf(reason, allowed) {
  * @param {Array} [opt.exhausted=[]] 輸入未涵蓋且已達重試上限之筆記 id(記「未涵蓋逾限」)
  * @returns {Object} 回傳新狀態
  * @example
- * need test in nodejs.
- *
- * const cov = coverageOf({ batch, applied, skipped })
- * const next = commitBatch(state, cov, { exhausted: [] })
- * console.log(next.consumed)
+ * const cov = coverageOf({ batch: [{ code: 'N1', id: 'n-a' }, { code: 'N2', id: 'n-b' }, { code: 'N3', id: 'n-c' }], applied: [{ sources: ['n-a'] }], skipped: [{ note: 'N2', reason: '離題' }] })
+ * const next = commitBatch(emptyState(), cov, { exhausted: [] })
+ * console.log(next.consumed, next.skipped)
+ * // => [ 'n-a', 'n-b' ] [ { note: 'n-b', reason: '離題', version: 0 } ]
  */
 export function commitBatch(state, cov, opt = {}) {
     const s = clone(state)

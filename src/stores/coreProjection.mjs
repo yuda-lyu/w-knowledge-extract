@@ -12,12 +12,12 @@ import fs from 'fs'
 import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import { normalizeConcept, oneline, slugify, jsonClone as clone } from '../core/capturePackage.mjs'
-import { entryExists } from '../core/entryExists.mjs'
+import { entryExists, normalizeConcept, oneline, slugify, jsonClone as clone } from '../core/capturePackage.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf, lineOf } from '../core/textSafe.mjs'
 import { mdText, readMd, writeMd } from '../core/summarizePackage.mjs'
 import { CORE_STATUS, isPrimaryCore, twinsOf } from './conceptSelection.mjs'
 import { createNoTopCache, saveNoTopCache } from './contentCache.mjs'
+import { conceptKeyIn } from './coreIndex.mjs'
 import { clearDirty, diskMdHashOf, hasDirty, markDirty, readMdStrict, twinsDueOf } from './coreResume.mjs'
 import { checkInvariants, citedNotesOf, essenceNeedOf } from './coreState.mjs'
 import { ARCHIVE_TAGS, coreAuxDirs, coreStoreOf, mdHashOf } from './coreStore.mjs'
@@ -49,18 +49,23 @@ export const programWriteProblems = (before, after, touched = []) => checkInvari
  * @param {Array} cores 輸入核心記錄陣列
  * @param {Object} dirs 輸入 deps.dirs
  * @returns {Object} 回傳 { id }(復活者沿用 merged 記錄之 id;呼叫端只取 id)
- * @throws {Error} 核心 md 之有無讀不到(當成未占用者,其後以投影覆寫之),或無法配發不撞號之 id 時拋出
+ * @throws {Error} 核心 md 之有無、狀態檔或其上一版讀不到(當成未占用者,新核心即沿用既有檔之 id),或無法配發不撞號之 id 時拋出
  * @example
- * need test in nodejs.
- *
- * const id = newCoreIdOf({ concept: '黑洞', scope: 'concept', key: '黑洞' }, cores, dirs)
+ * const { id } = newCoreIdOf({ concept: '黑洞', scope: 'concept', key: '黑洞' }, [], dirs)
+ * console.log(id)
+ * // => 黑洞-dd31d148
  */
 export function newCoreIdOf(t, cores, dirs) {
     const byId = new Map((isarr(cores) ? cores : []).map((c) => [c.id, c]))
-    // 狀態檔之占用只認可讀者(ok、recovered;四態分流表):壞檔無上一版、他版、讀不了者由選中時之載入隔離並記 ERROR,不以之改種子(否則該概念
-    //   永遠配到 -1 之 id,原檔隔離後亦不回頭);核心 md 現存者仍算占用(投影不可無聲覆寫)
+    // 狀態檔之占用只認可讀者(ok、recovered;四態分流表):壞檔無上一版、他版者由選中時之載入隔離並記 ERROR,不以之改種子(否則該概念
+    //   永遠配到 -1 之 id,原檔隔離後亦不回頭);一時讀不到者(被占用、無權限)分不出占用與否,拋出由下一輪再配;核心 md 現存者仍算占用(投影不可無聲覆寫)
     const store = coreStoreOf(dirs)
-    const taken = (id) => byId.has(id) || entryExists(path.join(dirs.core, `${id}.md`), '核心 md') || ['ok', 'recovered'].includes(store.load(id).status)
+    const stateTaken = (id) => {
+        const r = store.load(id)
+        if (r.status === 'error') throw new Error(`提煉：核心 ${id} 之狀態檔讀不到（${r.error}），無法判定該 id 是否已占用`)
+        return ['ok', 'recovered'].includes(r.status)
+    }
+    const taken = (id) => byId.has(id) || entryExists(path.join(dirs.core, `${id}.md`), '核心 md') || stateTaken(id)
     const seed = t.scope === 'category' ? `core|category|${t.concept}` : `core|${t.concept}`
     const first = slugify(t.concept, seed)
     const rec = byId.get(first)
@@ -91,9 +96,9 @@ function essenceStaleOf(s) {
  * @param {Object} rec 輸入 cores 記錄(可為 null)
  * @returns {Object} 回傳 state
  * @example
- * need test in nodejs.
- *
- * highWater(state, cores.find((c) => c.id === id))
+ * const state = highWater({ ...emptyState(), rev: 2 }, { rev: 5, nextIdHigh: { C: 9 } })
+ * console.log(state.rev, state.nextId)
+ * // => 5 { C: 9, D: 1, P: 1, Q: 1 }
  */
 export function highWater(state, rec) {
     if (!rec) return state
@@ -110,9 +115,10 @@ export function highWater(state, rec) {
  * @param {Object} o 輸入 { id, file, prev(既有之 cores 記錄;可為 null) }
  * @returns {Object} 回傳 cores 記錄
  * @example
- * need test in nodejs.
- *
- * const rec = recordOf(state, { id, file, prev })
+ * const state = { ...emptyState(), concept: '黑洞', scope: 'concept', version: 2, rev: 3, updatedAt: '2026-09-01T00:00:00+08:00' }
+ * const rec = recordOf(state, { id: 'c1', file: 'cores/c1.md', prev: null })
+ * console.log(rec.id, rec.concept, rec.version, rec.rev, rec.status)
+ * // => c1 黑洞 2 3 active
  */
 export function recordOf(s, o) {
     const stale = s.essence?.text ? essenceStaleOf(s) : ''
@@ -177,9 +183,10 @@ export function nextRenderHashes(state, hash) {
  * @param {String} id 輸入核心 id
  * @returns {Object} 回傳 { front, body, hash }
  * @example
- * need test in nodejs.
- *
- * const { front, body, hash } = renderOf(state, domain, env, id)
+ * const state = { ...emptyState(), concept: '黑洞', scope: 'concept', version: 1, updatedAt: '2026-09-01T00:00:00+08:00' }
+ * const { front, body, hash } = renderOf(state, createExtractDomain({}), { notesById: new Map(), noTopOf: () => false }, 'c1')
+ * console.log(front.concept, front.version, body.split('\n')[0], hash.length)
+ * // => 黑洞 1 # 核心知識：黑洞 40
  */
 export function renderOf(s, domain, env, id) {
     const r = domain.renderState(s, { notesById: env.notesById, noTopOf: env.noTopOf })
@@ -268,7 +275,10 @@ function isHalfMerged(tw, rec) {
  * @returns {Promise} 回傳 Promise，resolve 回傳補併之分身數
  */
 async function closeDirty(env, domain, rec, due) {
-    const open = isPrimaryCore(rec, env.cores) && (due || twinsOf(env.cores, rec).some((c) => isHalfMerged(c, rec)))
+    // 每寫一個核心即走到此:先以本輪之名稱備忘篩出同鍵者,只對其判定(不逐次正規化全部核心之名)
+    const key = conceptKeyIn(env, rec.concept)
+    const peers = env.cores.filter((c) => c && conceptKeyIn(env, c.concept) === key)
+    const open = isPrimaryCore(rec, peers) && (due || twinsOf(peers, rec).some((c) => isHalfMerged(c, rec)))
     const n = open ? await settleTwins(rec, env, domain) : 0
     clearDirty(env.aux, rec.id)
     return n

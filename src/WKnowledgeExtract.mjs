@@ -205,6 +205,8 @@ const NAMESPACES = [
  *
  * @namespace WKnowledgeExtract
  * @example
+ * need test in nodejs.
+ *
  * import * as WKnowledgeExtract from 'w-knowledge-extract/src/WKnowledgeExtract.mjs'
  *
  * //零注入:僅 workDir 必填(金鑰放 workDir/.env;預設 AI 席位為免金鑰之免費模型)

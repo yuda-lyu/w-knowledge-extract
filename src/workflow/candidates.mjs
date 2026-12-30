@@ -15,6 +15,9 @@
 //   整合員替它掛到輸出已定義之合併目標是補上而非改變目標。選填欄之目標比對只在所引候選至少一條帶該欄時進行(候選缺該欄以空字串比對必判「改目標」而誤拒);
 //   所引候選只要有一條帶該欄,仍逐條比對(混引孤兒不放寬)。補上之目標是否存在,交其後 closeRefs(輸出已定義或自候選取回)與 applyDelta(既有編號須存在、@名須已定義)守門。
 //   必填目標欄位(id、into、dispute)不在此列:候選皆缺者是格式不合之候選(試套已拒),整合員不得替破壞性操作(retract、contest 等)自訂目標,照舊逐條比對而拒。
+// 【整合輸出缺選填目標欄位而所引候選帶之者,補回或拒收】缺之仍是合法操作,照收即參數不掛主張、取代不記取代者,而候選明明已指。所引之同種候選之值只有一個
+//   相異值者補回(記 _restored,計入統計),兩個以上者無從擇一,以目標不符拒收。候選該值經試套判定不成立者(OMIT_KINDS)不採:補回即使整條被拒,不如照其所給收下;
+//   目標為同差量新條目而整合員已收其定義者以承接者(successorOf)認,故兩席之舊名指向同一條輸出時是同一個值。程式聯集之代表缺該欄者同取群內之值。
 
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { applyDelta } from '../stores/coreDelta.mjs'
@@ -84,10 +87,10 @@ export function prefixCandidate(delta, seat, state) {
 }
 
 /**
- * 試套:以 applyDelta 套於複本(不落盤),標出會被拒收之操作(_trial＝理由)
+ * 試套:以 applyDelta 套於複本(不落盤),標出會被拒收之操作(_trial＝理由,_trialKind＝型別碼)
  *
  * @param {Object} state 輸入目前狀態
- * @param {Array} ops 輸入操作(就地加 _trial)
+ * @param {Array} ops 輸入操作(就地加 _trial、_trialKind)
  * @param {Object} ctx 輸入 applyDelta 之 ctx(batch、mode、claimKinds、limits)
  * @returns {Object} 回傳 { applied:Integer, rejected:Integer }
  * @example
@@ -98,7 +101,7 @@ export function prefixCandidate(delta, seat, state) {
  */
 export function trialApply(state, ops, ctx) {
     const r = applyDelta(state, { ops }, ctx)
-    for (const x of r.rejected) if (ops[x.index]) ops[x.index]._trial = x.reason
+    for (const x of r.rejected) if (ops[x.index]) Object.assign(ops[x.index], { _trial: x.reason, _trialKind: x.kind })
     return { applied: r.applied.length, rejected: r.rejected.length }
 }
 
@@ -141,7 +144,8 @@ export function voteOps(cands) {
 }
 
 /**
- * 程式聯集(整合失敗之降級):保留全部未被試套拒收之操作,相似者合為一條(取票多、文字長者為代表,出處取聯集),每條附 _via
+ * 程式聯集(整合失敗之降級):保留全部未被試套拒收之操作,相似者合為一條(取票多、文字長者為代表,出處取聯集;代表缺選填目標欄位〔claim、by〕
+ *   者取同群帶有者之值,次序同代表之選取),每條附 _via
  *
  * @param {Array} cands 輸入 [{ seat, provider, ops }](ops 已試套)
  * @param {Map} votes 輸入 voteOps 之產出
@@ -161,9 +165,14 @@ export function programUnion(cands, votes) {
         if (used.has(op._oid)) continue
         const group = [op, ...pool.filter((y) => y._oid !== op._oid && !used.has(y._oid) && similar(op, y))]
         for (const g of group) used.add(g._oid)
-        const rep = group.slice().sort((a, b) => (votes.get(b._oid)?.votes || 0) - (votes.get(a._oid)?.votes || 0) || str(b.text).length - str(a.text).length)[0]
+        const ranked = group.slice().sort((a, b) => (votes.get(b._oid)?.votes || 0) - (votes.get(a._oid)?.votes || 0) || str(b.text).length - str(a.text).length)
+        const rep = ranked[0]
         const merged = clone(rep)
         merged.sources = uniq(group.flatMap((g) => strs(g.sources)))
+        // 選填目標欄位:代表漏寫而同群他席已指者取之(只留代表之值即丟掉他席已指之目標)
+        const key = OPTIONAL_TARGETS.get(rep.op)
+        const donor = key && !str(rep[key]) ? ranked.find((g) => str(g[key])) : null
+        if (donor) merged[key] = donor[key]
         // 關聯概念取聯集;爭議補方取聯集(同立場者去重)、說明取長者(終審 §3 D5i)
         if (rep.op === 'related_add') merged.concepts = uniq(group.flatMap((g) => strs(g.concepts)))
         if (rep.op === 'dispute_update') {
@@ -188,9 +197,13 @@ const TARGET_KEYS = ['id', 'into', 'by', 'dispute', 'claim']
  * 目標欄位中「選填」者——所引候選皆缺這些欄時 validateVia 不比對目標(缺＝候選本無原目標,整合員補上是補全、不是改變);其餘欄位候選皆缺者是格式不合之候選(試套已拒),照舊逐條比對。
  *   依據＝applyDelta 缺該欄仍合法者:param_add 之 claim＝不掛主張之參數(stores/coreDelta.mjs:872 `if (str(op.claim))`)、supersede 之 by＝未指明取代者(:573 `if (str(op.by))`);
  *   缺則 applyDelta 拒收者不列入:各改狀態操作之 id(目標不存在)、retract 理由「重複」之 into(:612-615)、contest 之 dispute(:651-653)。
- *   界定只此一處;test/unit-extract-workflow 以行為對照(applyDelta 缺該欄是否仍被套用 ⇔ validateVia 對「所引候選皆缺」是否不比對)鎖住兩邊一致,不各寫一份
+ *   界定只此一處(操作種類 → 其選填目標欄位);test/unit-extract-workflow 以行為對照(applyDelta 缺該欄是否仍被套用 ⇔ validateVia 對「所引候選皆缺」是否不比對)
+ *   鎖住兩邊一致,不各寫一份
  */
-const OPTIONAL_TARGET_KEYS = ['claim', 'by']
+const OPTIONAL_TARGETS = new Map([['param_add', 'claim'], ['supersede', 'by']])
+const OPTIONAL_TARGET_KEYS = [...OPTIONAL_TARGETS.values()]
+/** 候選之選填目標經試套判定不成立之型別碼(core/rejectKinds 之 opsRejected 組):其值不補回 */
+const OMIT_KINDS = new Set(['item-not-found', 'target-kind-mismatch', 'ref-undefined', 'dependency-rejected', 'supersede-by-self'])
 
 /**
  * 候選定義操作在整合者輸出中之承接者(「候選 ref → 輸出操作／輸出 ref」之唯一判準,refAliasOf 與 closeRefs 共用):
@@ -227,10 +240,35 @@ export function refAliasOf(ops, defs) {
 }
 
 /**
- * 單條整合輸出之判式(依序:via、操作種類、目標、出處、文字),回第一個不合之 { why:拒收理由, kind:型別碼(core/rejectKinds 之 integrateRejected 組) },合格回空字串;
- *   sameTarget 為 null 時略過目標比對
+ * 整合輸出所缺之選填目標欄位與所引之同種候選所指之相異值(檔頭【整合輸出缺選填目標欄位而所引候選帶之者】)
+ *
+ * @param {Object} op 輸入整合者輸出之操作
+ * @param {Array} cands 輸入所引候選
+ * @param {Array} solid 輸入通過其餘判式之整合輸出(帶 _via;承接者由此找)
+ * @param {Map} defs 輸入 ref → 候選定義操作
+ * @returns {Object|null} 回傳 { key, values:Array(相異值;已改名者為輸出之名) };該操作種類無選填目標欄位、或輸出已給者為 null
  */
-function viaProblemOf(op, via, byOid, sameTarget) {
+function omittedTargetOf(op, cands, solid, defs) {
+    const key = OPTIONAL_TARGETS.get(op.op)
+    if (!key || str(op[key])) return null
+    const values = new Map() // 相異值之身分(承接者之輸出操作,或字面值) → 值
+    for (const c of cands) {
+        const v = c.op === op.op ? str(c[key]) : ''
+        if (!v) continue
+        const def = v.startsWith('@') ? defs.get(v.slice(1)) : null
+        const s = def ? successorOf(def, solid) : null
+        if (!s && OMIT_KINDS.has(c._trialKind)) continue
+        const id = s ? s.twin : v
+        if (!values.has(id)) values.set(id, s?.to ? `@${s.to}` : v) // 承接者未給 ref 者留候選之名,由 closeRefs 補上
+    }
+    return { key, values: [...values.values()] }
+}
+
+/**
+ * 單條整合輸出之判式(依序:via、操作種類、目標、出處、文字),回第一個不合之 { why:拒收理由, kind:型別碼(core/rejectKinds 之 integrateRejected 組) },合格回空字串;
+ *   sameTarget 為 null 時略過目標比對;omitted 為 omittedTargetOf 之產物(兩個以上相異值者為目標不符)
+ */
+function viaProblemOf(op, via, byOid, sameTarget, omitted = null) {
     if (!via.length) return { why: 'via 未指回任何候選操作（整合不可新增候選沒有之操作）', kind: 'via-missing' }
     const cands = via.map((x) => byOid.get(x))
     if (!cands.some((c) => str(c.op) === str(op.op))) return { why: `操作種類 ${str(op.op) || '?'} 與所引候選（${uniq(cands.map((c) => str(c.op))).join('、')}）不同（整合不可改變操作種類）`, kind: 'op-type-changed' }
@@ -240,6 +278,7 @@ function viaProblemOf(op, via, byOid, sameTarget) {
     const compared = (k) => !OPTIONAL_TARGET_KEYS.includes(k) || cands.some((c) => str(c[k]))
     const badTarget = sameTarget ? TARGET_KEYS.find((k) => typeof op[k] === 'string' && str(op[k]) && compared(k) && !cands.some((c) => sameTarget(str(op[k]), str(c[k])))) : ''
     if (badTarget) return { why: `目標 ${badTarget}＝${str(op[badTarget])} 與所引候選不同（整合不可改變操作之目標）`, kind: 'target-mismatch' }
+    if (omitted?.values.length > 1) return { why: `未給目標 ${omitted.key}，而所引候選之值不一（${omitted.values.join('、')}）（整合不可略去操作之目標）`, kind: 'target-mismatch' }
     const srcs = srcUnion(cands)
     const extra = [...strs(op.sources), ...(Array.isArray(op.sides) ? op.sides.flatMap((sd) => strs(sd?.sources)) : [])].filter((x) => !srcs.has(x))
     if (extra.length) return { why: `出處 ${uniq(extra).join('、')} 不在所引候選之出處內`, kind: 'source-not-in-candidates' }
@@ -257,6 +296,8 @@ function viaProblemOf(op, via, byOid, sameTarget) {
  *   選填目標欄位〔claim、by;OPTIONAL_TARGET_KEYS〕之所引候選皆無者不比對〔缺鍵、null、空白皆算無〕——無原目標即無可改,起草席漏寫 param_add 之 claim 等,
  *   整合員替該孤兒操作指定之目標是補上而非改變,目標是否存在交其後 closeRefs／applyDelta 守門;所引候選只要有一條帶該欄,仍逐條比對,混引孤兒不放寬;
  *   必填目標欄位〔id、into、dispute〕候選皆缺者是格式不合之候選,照舊逐條比對、仍拒);
+ *   整合輸出缺選填目標欄位而所引候選帶之者:相異值只有一個即補回該值(操作記 _restored:[欄名]),兩個以上即以目標不符拒收;候選該值經試套判定不成立者不採
+ *   (檔頭【整合輸出缺選填目標欄位而所引候選帶之者】;必填目標欄位缺漏者不補,交 applyDelta 拒收);
  *   出處(含各方之出處)不得超出 via 所指操作之出處聯集;文字(新增類之 text／question、修訂之 fields.text、本質之 text、參數之名稱＋值)須保有 via 原文過半
  *   (終審 §3 D5i)——判式為兩向包含率任一 ≥0.5(新文為原文之子集而僅縮短者亦過;同 opGuards 之 revise 判式),非嚴格之「原文過半在新文」。
  *   兩段式:先以「其餘判式(via、種類、出處、文字)皆過」之輸出建改名表(定義該 ref 之新增本身被拒者不入表,依附操作不因改名而通過、目標懸空),再逐條全判;
@@ -264,7 +305,7 @@ function viaProblemOf(op, via, byOid, sameTarget) {
  *
  * @param {Array} ops 輸入整合者回傳之操作(各帶 via:Array)
  * @param {Map} byOid 輸入 _oid → 候選操作
- * @returns {Object} 回傳 { ops:Array(通過者,帶 _via), rejected:Array({op,reason,kind(型別碼;core/rejectKinds 之 integrateRejected 組:via-missing、op-type-changed、target-mismatch、source-not-in-candidates、text-diverged)}) }
+ * @returns {Object} 回傳 { ops:Array(通過者,帶 _via;補回選填目標者另帶 _restored), rejected:Array({op,reason,kind(型別碼;core/rejectKinds 之 integrateRejected 組:via-missing、op-type-changed、target-mismatch、source-not-in-candidates、text-diverged)}) }
  * @example
  * const cand = { _oid: 'a1_0', op: 'add', kind: 'rule', text: '甲乙丙丁', sources: ['N1'] }
  * const r = validateVia([{ op: 'add', kind: 'rule', text: '甲乙丙丁', sources: ['N1'], via: ['a1_0'] }, { op: 'add', kind: 'rule', text: '全新文字', sources: ['N1'], via: ['a1_0'] }], new Map([['a1_0', cand]]))
@@ -284,14 +325,20 @@ export function validateVia(ops, byOid) {
     const solid = items.filter((it) => !viaProblemOf(it.op, it.via, byOid, null)).map((it) => ({ ...it.op, _via: it.via }))
     const alias = refAliasOf(solid, byOid.values())
     const sameTarget = (v, cv) => cv === v || (v.startsWith('@') && cv.startsWith('@') && alias.get(cv.slice(1)) === v.slice(1))
-    // 第二段:逐條全判
+    // 第二段:逐條全判;通過而缺選填目標者補回
+    const defs = new Map([...byOid.values()].filter((d) => str(d?.ref)).map((d) => [str(d.ref), d]))
     const ok = []
     const rejected = []
     for (const { op, via } of items) {
-        const problem = viaProblemOf(op, via, byOid, sameTarget)
+        const omitted = omittedTargetOf(op, via.map((x) => byOid.get(x)), solid, defs)
+        const problem = viaProblemOf(op, via, byOid, sameTarget, omitted)
         if (problem) {
             rejected.push({ op, reason: problem.why, kind: rejectKindOf('integrateRejected', problem.kind) })
             continue
+        }
+        if (omitted?.values.length) {
+            op[omitted.key] = omitted.values[0]
+            op._restored = [omitted.key]
         }
         op._via = via
         ok.push(op)

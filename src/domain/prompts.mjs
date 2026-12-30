@@ -34,9 +34,12 @@ const issueOf = (x) => [x.ref, x.severity, x.type, x.detail].map((v) => oneline(
  * @param {Object} ctx 輸入 { kb, concept, rulesText, cands:[{ seat, ops, skipped }], votes:Map(_oid→{votes}), digestIndex(狀態索引文字), batchCodes:Array }
  * @returns {String} 回傳 prompt
  * @example
- * need test in nodejs.
- *
- * const prompt = buildIntegratePrompt({ kb: '知識庫', concept: '黑洞', rulesText, cands, votes, digestIndex, batchCodes })
+ * const cands = [{ seat: 1, ops: [{ _oid: 'a1_0', op: 'add', kind: 'rule', text: '甲', sources: ['N1'] }], skipped: [{ note: 'N2', reason: '離題' }] }]
+ * const prompt = buildIntegratePrompt({ kb: '知識庫', concept: '黑洞', cands, votes: new Map([['a1_0', { votes: 2 }]]), batchCodes: ['N1', 'N2'] })
+ * console.log(prompt.split('\n').slice(-3).join('\n'))
+ * // => 【候選 1】
+ * //   a1_0（2 家支持）{"_oid":"a1_0","op":"add","kind":"rule","text":"甲","sources":["N1"]}
+ * //   略過：N2（離題）
  */
 export function buildIntegratePrompt(ctx) {
     const lines = []
@@ -81,9 +84,11 @@ ${lines.join('\n')}`
  * @param {Object} ctx 輸入 { kb, concept, rulesText, ops:Array(帶 _oid、_votes、旗標), flags:Array(程式旗標文字), missing:Array(多數支持卻未收之候選操作), touched(被觸及之既有條目文字), batch:[{code,digest}], relations }
  * @returns {String} 回傳 prompt
  * @example
- * need test in nodejs.
- *
- * const prompt = buildAuditPrompt({ kb: '知識庫', concept: '黑洞', rulesText, ops, flags: [], missing: [], touched: '', batch })
+ * const ops = [{ _oid: 'a1_0', _votes: 2, op: 'add', kind: 'rule', text: '甲', sources: ['N1'] }]
+ * const prompt = buildAuditPrompt({ kb: '知識庫', concept: '黑洞', ops, flags: [], missing: [], batch: [{ code: 'N1', digest: '【N1】黑洞之觀測' }] })
+ * console.log(prompt.split('\n').filter((x) => x.startsWith('a1_0') || x.startsWith('【N1】')).join('\n'))
+ * // => a1_0（2 家支持）{"_oid":"a1_0","op":"add","kind":"rule","text":"甲","sources":["N1"]}
+ * //   【N1】黑洞之觀測
  */
 export function buildAuditPrompt(ctx) {
     const opsText = (ctx.ops || []).map((op) => `${op._oid}（${op._votes || 1} 家支持${op._suspectDup ? `｜疑與 ${op._suspectDup} 重複` : ''}）${ops1(op)}`).join('\n')
@@ -128,9 +133,12 @@ ${ctx.relations}`
  * @param {Object} ctx 輸入 { kb, concept, rulesText, ops, issues(正規化,帶 k), fixable:Object(FIXABLE_FIELDS), touched, batch }
  * @returns {String} 回傳 prompt
  * @example
- * need test in nodejs.
- *
- * const prompt = buildRevisePrompt({ kb: '知識庫', concept: '黑洞', rulesText, ops, issues, fixable: FIXABLE_FIELDS, touched: '', batch })
+ * const ops = [{ _oid: 'a1_0', op: 'add', kind: 'rule', text: '甲', sources: ['N1'] }]
+ * const issues = normalizeIssues([{ ref: 'a1_0', severity: '中', type: '空話', detail: '沒有具體內容', fix: '補上條件' }])
+ * const prompt = buildRevisePrompt({ kb: '知識庫', concept: '黑洞', ops, issues, fixable: FIXABLE_FIELDS, batch: [{ code: 'N1', digest: '【N1】黑洞之觀測' }] })
+ * console.log(prompt.split('\n').filter((x) => x.startsWith('a1_0') || x.startsWith('[0]')).join('\n'))
+ * // => a1_0 {"_oid":"a1_0","op":"add","kind":"rule","text":"甲","sources":["N1"]}
+ * //   [0] a1_0｜中｜空話｜沒有具體內容｜改法：補上條件
  */
 export function buildRevisePrompt(ctx) {
     const opsText = (ctx.ops || []).map((op) => `${op._oid} ${ops1(op)}`).join('\n')

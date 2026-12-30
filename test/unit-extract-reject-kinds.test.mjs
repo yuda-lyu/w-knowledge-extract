@@ -509,6 +509,26 @@ describe('unit-extract-reject-kinds', function() {
             check(r)
         })
 
+        it('整合員漏寫選填之目標欄(段層):依所引候選補回者記入 detail.integrateRestored 與日誌「提煉整合補回」,不計入拒收;他輪恆有此鍵', async () => {
+            const env = mkEnv(['k1', 'k2', 'k3'].map((id) => ({ id, concepts: ['學習率'] })))
+            // 本批代號取第一篇之固定代號(整合提示詞不列筆記之標題列,無從以 codesIn 取);參數值不含數字(ES2)
+            const add = { op: 'add', ref: 'x', kind: 'rule', text: '大批次時要預熱', basis: '案例', sources: ['N1'], ...ANN }
+            const param = { op: 'param_add', name: '預熱步數', value: '依批次大小', sources: ['N1'] }
+            const draft = { ops: [add, { ...param, claim: '@x' }], skipped: [] }
+            const integrate = { ops: [{ ...add, ref: 'a1_x', via: ['a1_1'] }, { ...param, via: ['a1_2'] }], skipped: [] }
+            const r = await runStage(env, scriptAi({ draft: () => structuredClone(draft), integrate: () => structuredClone(integrate) }))
+            const d = r.report.detail
+            assert.deepEqual([d.integrateRestored, d.integrateRejected, d.integrateRejectedBy], [1, 0, {}])
+            const rows = r.log.lines.filter((l) => l.startsWith('INFO 提煉整合補回['))
+            assert.equal(rows.length, 1, '一項一行')
+            assert.match(rows[0], /^INFO 提煉整合補回\[學習率\]：param_add 之 claim＝@a1_x/)
+            const s = JSON.parse(fs.readFileSync(path.join(env.dirs.coreState, fs.readdirSync(env.dirs.coreState).find((f) => f.endsWith('.state.json'))), 'utf8'))
+            assert.deepEqual(s.parameters.map((x) => [x.name, x.claim]), [['預熱步數', s.claims[0].id]], '落盤之參數仍附於該主張')
+            check(r)
+            const none = await runStage(mkEnv(['m1', 'm2', 'm3'].map((id) => ({ id, concepts: ['學習率'] }))), scriptAi({ draft: draftAll }))
+            assert.equal(none.report.detail.integrateRestored, 0)
+        })
+
         it('修訂補丁被擋(段層):reviseBlockedBy＝{ severity-too-low:1 }、patchBlocked＝1;日誌與 detail 同源', async () => {
             const env = mkEnv(['i1', 'i2', 'i3'].map((id) => ({ id, concepts: ['學習率'] })))
             const draft = (p) => ({ ops: [{ op: 'add', kind: 'rule', text: '大批次時要預熱', basis: '案例', sources: [codesIn(p)[0]], ...ANN }], skipped: [] })

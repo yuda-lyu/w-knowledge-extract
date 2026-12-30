@@ -10,101 +10,102 @@
 | 組 | 判定所在 | detail 之 By 鍵 | 和＝總數 | 日誌行（插入位置） |
 |---|---|---|---|---|
 | `opsRejected` | `stores/coreDelta.applyDelta`（套用時之拒收） | `opsRejectedBy` | `opsRejected` | `提煉拒收[概念]：〔碼〕理由×n、〔碼〕理由×n`（每項理由前；聚合行） |
-| `integrateRejected` | `workflow/candidates.validateVia`（整合輸出之驗證拒收；**本輪新增之總數 `integrateRejected`**——原只在 `trace`） | `integrateRejectedBy` | `integrateRejected` | `提煉整合拒收[概念]〔碼〕：理由`（概念名後、冒號前；單項行） |
+| `integrateRejected` | `workflow/candidates.validateVia`（整合輸出之驗證拒收；總數 `integrateRejected`） | `integrateRejectedBy` | `integrateRejected` | `提煉整合拒收[概念]〔碼〕：理由`（概念名後、冒號前；單項行） |
 | `guard` | `standards/opGuards.guardOps`（整合後之操作守門） | `guardBy` | `guardRejected` | `提煉守門[概念]〔碼〕：操作 理由` |
 | `reviseBlocked` | `workflow/reviewGuards.applyPatch`（修訂補丁被擋） | `reviseBlockedBy` | `patchBlocked` | `提煉修訂擋下[概念]〔碼〕：動作 ref 理由` |
 | `acceptDropped` | `workflow/verdicts.applyVerdicts` 之 dropped（終審剔除；碼依理由之封閉列舉） | `acceptDroppedBy` | `opsDropped` | `提煉終審剔除[概念]：〔碼〕理由×n；爭議類 …`（每項理由前） |
 | `doubted` | `workflow/verdicts.applyVerdicts` 之 doubted（終審存疑；碼依理由之封閉列舉） | `doubtedBy` | `opsDoubted` | `提煉終審存疑[概念]：i=… op「…」（〔碼〕理由：說明）；…`（括號內理由前） |
 
+- **整合之總數只算 `validateVia` 之拒收**：不成形（非物件）而於 `normalizeDelta` 丟棄者只記 `trace.integrateDropped`，選填目標之補回記 `integrateRestored`（照收；EXT-28），兩者皆不入 `integrateRejected`，故 By 鍵之和恆等於該總數。全數丟棄而改用程式聯集者見於 `degrade`。
 - **既有日誌行之其餘字樣不變**；插入只在上表位置。下游以既有字樣解析者：單項行之「`[概念]：`」變為「`[概念]〔碼〕：`」，聚合行與存疑行之各項理由前多一個〔碼〕。標記之正則取匯出常數 `REJECT_TAG_RE`（小寫 kebab-case，與條目編號〔C1〕〔D2〕不相混）。
 - **計數之路徑**：`msg.stats` 為純數字累加，巢狀 map 以扁平鍵 `<By 鍵>:<碼>` 計入（`rejectStatKey`／`rejectStatSplit` 互逆），`stages/extractSteps` 之 `agg` 轉成 `detail.<By 鍵>[碼]`；`extractStatInit` 之初值：By 鍵為 `{}`、總數鍵為 `0`（契約之鍵恆在）。一個 pass 之計數取 `passKindStats(r)`（`r.rejected` 與 `r.stats` 之 guardBy／reviseBlockedBy／integrateRejectedBy）；終審剔除與存疑於 `stages/extractChain.logVerdicts` 計。
 - **刻意不套（未納入計數與型別碼）**：下列拒收類日誌行不在五組（使用端 §1 所列之五鍵）之內，沿用原字樣、無碼：`提煉守門（終審後）`（定稿前再過守門之拒收；既有 `guardRejected` 亦不含）、`提煉終審擋下`（`verdictBlocked`；其理由之碼同 `reviseBlocked` 之 removalAllowed 兩碼，可日後另立 `verdictBlockedBy`）、`提煉終審裁決無效`、`提煉未達檢定標準`（`stdRejected`）、`提煉超限`／`提煉檢定標準`（交修訂之程式意見）、`提煉不變式剔除`（`invariantDropped`）。**要補須先裁示**（各自須有既有總數可對）。
 - **新增判定分支之步驟**：①先在 `core/rejectKinds.REJECT_KINDS` 該組登記碼與說明；②分支以碼標記（`applyDelta` 之 `fail(理由, 碼)`、其餘之 `kind:` 欄）；③補 `unit-extract-reject-kinds` 之觸發案（K3）；K4 之原始碼掃描守「使用之碼皆已登記、登記之碼皆有分支」。
-- **站點全集（碼 → 分支 file:line）**（2026-11-08；盤點指令：`git grep -nE "\bfail\(|\bkind: " -- src/stores/coreDelta.mjs src/workflow/candidates.mjs src/standards/opGuards.mjs src/workflow/reviewGuards.mjs`，每個 `fail(` 行之末參數皆為碼或帶 `.kind`；`unit-extract-reject-kinds` K4 自動核）：
+- **站點全集（碼 → 分支 file:line）**（2026-12-30；盤點指令：`git grep -nE "\bfail\(|\bkind: " -- src/stores/coreDelta.mjs src/workflow/candidates.mjs src/standards/opGuards.mjs src/workflow/reviewGuards.mjs`，每個 `fail(` 行之末參數皆為碼或帶 `.kind`；`unit-extract-reject-kinds` K4 自動核）：
 
 #### opsRejected(opsRejectedBy；和＝opsRejected；日誌行 提煉拒收)
 
 | 型別碼 | 說明 | 分支 file:line |
 |---|---|---|
-| `op-not-in-pass` | 本 pass 只收特定操作,收到其他操作 | src/stores/coreDelta.mjs:370 |
-| `op-not-in-mode` | 增量或整併模式不可用該操作 | src/stores/coreDelta.mjs:370 |
-| `op-unknown` | 未知操作 | src/stores/coreDelta.mjs:370、1245 |
-| `ref-duplicate` | 同差量之 ref 重複宣告 | src/stores/coreDelta.mjs:375 |
-| `state-op-multiple` | 同一既有項目有多個改狀態操作 | src/stores/coreDelta.mjs:186 |
-| `state-op-confirm-vs-terminal` | 同一既有項目同時被確認與取代／撤回 | src/stores/coreDelta.mjs:189 |
-| `launder-source-withdrawn` | 引用出處已撤(筆記已刪除)之條目(洗白守門) | src/stores/coreDelta.mjs:211 |
-| `launder-source-held` | 引用出處支持未能判定、已隔離待判之條目(洗白守門) | src/stores/coreDelta.mjs:211 |
-| `recheck-retract-has-other-sources` | 重審批內以「無出處支持」撤回仍有他篇出處之條目 | src/stores/coreDelta.mjs:219 |
-| `ref-undefined` | 引用之 @ref 未於本差量定義 | src/stores/coreDelta.mjs:236、268 |
-| `dependency-rejected` | 所依之同差量新項已被終審剔除或拒收 | src/stores/coreDelta.mjs:237、268、584、623、661、883、1031、1046 |
-| `item-not-found` | 引用或目標之既有項目不存在 | src/stores/coreDelta.mjs:240、268 |
-| `target-kind-mismatch` | 引用或目標之項目種類不符 | src/stores/coreDelta.mjs:258、272 |
-| `target-terminal` | 目標已為終態(撤回、取代) | src/stores/coreDelta.mjs:259、471、506、564、607、652、702、800、1143 |
-| `target-not-open` | 目標之爭議或問題已非未解決 | src/stores/coreDelta.mjs:666、930 |
-| `kind-not-allowed` | 主張種類不在許可清單 | src/stores/coreDelta.mjs:404、529、840、1173 |
-| `missing-field` | 缺必要欄位 | src/stores/coreDelta.mjs:408、510、568、572、656、707、716、805、871、906、934、960、966、1008、1036、1147 |
-| `no-batch-source` | 操作無本批出處 | src/stores/coreDelta.mjs:413、476、517、577、677、759、876、939 |
-| `text-too-long` | 文字欄逾長度硬上限(2 倍)或合併稿逾上限 | src/stores/coreDelta.mjs:295、1081 |
-| `essence-too-long` | 本質逾硬上限 | src/stores/coreDelta.mjs:972 |
-| `dangling-text-ref` | 文字中之引用懸空(〔id〕不存在或〔@ref〕未定義) | src/stores/coreDelta.mjs:297、995、1086 |
-| `revise-no-editable-field` | revise 無可改之欄位 | src/stores/coreDelta.mjs:525 |
-| `required-field-emptied` | 必要欄位不可改為空 | src/stores/coreDelta.mjs:536 |
-| `side-invalid` | 爭議之 side 不存在或未給 | src/stores/coreDelta.mjs:486、672 |
-| `retract-reason-invalid` | 撤回理由不在許可清單 | src/stores/coreDelta.mjs:612 |
-| `retract-duplicate-needs-into` | 理由「重複」未帶有效之 into(存活之同種類項) | src/stores/coreDelta.mjs:623 |
-| `supersede-by-self` | 取代者不可為自身 | src/stores/coreDelta.mjs:584 |
-| `contest-needs-dispute` | contest 未連既有或同差量新建之爭議 | src/stores/coreDelta.mjs:661 |
-| `dispute-sides-too-few` | 新立爭議少於兩方 | src/stores/coreDelta.mjs:721 |
-| `dispute-side-no-position` | 爭議有一方缺立場 | src/stores/coreDelta.mjs:728 |
-| `dispute-side-no-source` | 爭議有一方無本批出處亦無所引主張 | src/stores/coreDelta.mjs:743 |
-| `dispute-status-invalid` | 爭議之 status 非 open 或 resolved | src/stores/coreDelta.mjs:711 |
-| `same-doc-pair` | 同篇正反不成爭議(含併後之同篇成對) | src/stores/coreDelta.mjs:770、1054 |
-| `essence-duplicate` | 同一差量有多個 essence | src/stores/coreDelta.mjs:955 |
-| `essence-claims-required` | essence 未引任何主張 | src/stores/coreDelta.mjs:990 |
-| `merge-invalid-from` | merge 之 from 為空或含 into | src/stores/coreDelta.mjs:1041 |
-| `merge-text-overwrite` | 合併稿未保有被併項過半內容 | src/stores/coreDelta.mjs:1076 |
-| `merge-dispute-clash` | 合併會使爭議之不同方指向同一主張 | src/stores/coreDelta.mjs:1095 |
-| `split-parts-invalid` | split 之 parts 不在 2～8 條 | src/stores/coreDelta.mjs:1152 |
-| `split-part-not-subset` | split 之某條不是原文之子集 | src/stores/coreDelta.mjs:1162 |
-| `split-coverage-low` | split 各條合起來未涵蓋原文 | src/stores/coreDelta.mjs:1167 |
-| `refacet-invalid` | refacet 缺 from 或 to,或兩者相同 | src/stores/coreDelta.mjs:1228 |
-| `refacet-no-match` | refacet 無對應面向之主張 | src/stores/coreDelta.mjs:1233 |
-| `dissolve-side-unconvertible` | 爭議拆解時某方無法轉為主張 | src/stores/coreDelta.mjs:836 |
+| `op-not-in-pass` | 本 pass 只收特定操作,收到其他操作 | src/stores/coreDelta.mjs:378 |
+| `op-not-in-mode` | 增量或整併模式不可用該操作 | src/stores/coreDelta.mjs:378 |
+| `op-unknown` | 未知操作 | src/stores/coreDelta.mjs:378、1269 |
+| `ref-duplicate` | 同差量之 ref 重複宣告 | src/stores/coreDelta.mjs:383 |
+| `state-op-multiple` | 同一既有項目有多個改狀態操作 | src/stores/coreDelta.mjs:187 |
+| `state-op-confirm-vs-terminal` | 同一既有項目同時被確認與取代／撤回 | src/stores/coreDelta.mjs:190 |
+| `launder-source-withdrawn` | 引用出處已撤(筆記已刪除)之條目(洗白守門) | src/stores/coreDelta.mjs:216 |
+| `launder-source-held` | 引用出處支持未能判定、已隔離待判之條目(洗白守門) | src/stores/coreDelta.mjs:216 |
+| `recheck-retract-has-other-sources` | 重審批內以「無出處支持」撤回仍有他篇出處之條目 | src/stores/coreDelta.mjs:224 |
+| `ref-undefined` | 引用之 @ref 未於本差量定義 | src/stores/coreDelta.mjs:241、273 |
+| `dependency-rejected` | 所依之同差量新項已被終審剔除或拒收 | src/stores/coreDelta.mjs:242、273、592、631、669、891、1039、1054 |
+| `item-not-found` | 引用或目標之既有項目不存在 | src/stores/coreDelta.mjs:245、273 |
+| `target-kind-mismatch` | 引用或目標之項目種類不符 | src/stores/coreDelta.mjs:263、277 |
+| `target-terminal` | 目標已為終態(撤回、取代) | src/stores/coreDelta.mjs:264、479、514、572、615、660、710、808、1151 |
+| `target-not-open` | 目標之爭議或問題已非未解決 | src/stores/coreDelta.mjs:674、938 |
+| `kind-not-allowed` | 主張種類不在許可清單 | src/stores/coreDelta.mjs:412、537、848、1181 |
+| `missing-field` | 缺必要欄位 | src/stores/coreDelta.mjs:416、518、576、580、664、715、724、813、879、914、942、968、974、1016、1044、1155 |
+| `no-batch-source` | 操作無本批出處 | src/stores/coreDelta.mjs:421、484、525、585、685、767、884、947 |
+| `text-too-long` | 文字欄逾長度硬上限(2 倍)或合併稿逾上限 | src/stores/coreDelta.mjs:300、1089 |
+| `essence-too-long` | 本質逾硬上限 | src/stores/coreDelta.mjs:980 |
+| `dangling-text-ref` | 文字中之引用懸空(〔id〕不存在或〔@ref〕未定義) | src/stores/coreDelta.mjs:302、1003、1094 |
+| `revise-no-editable-field` | revise 無可改之欄位 | src/stores/coreDelta.mjs:533 |
+| `required-field-emptied` | 必要欄位不可改為空 | src/stores/coreDelta.mjs:544 |
+| `side-invalid` | 爭議之 side 不存在或未給 | src/stores/coreDelta.mjs:494、680 |
+| `retract-reason-invalid` | 撤回理由不在許可清單 | src/stores/coreDelta.mjs:620 |
+| `retract-duplicate-needs-into` | 理由「重複」未帶有效之 into(存活之同種類項) | src/stores/coreDelta.mjs:631 |
+| `supersede-by-self` | 取代者不可為自身 | src/stores/coreDelta.mjs:592 |
+| `contest-needs-dispute` | contest 未連既有或同差量新建之爭議 | src/stores/coreDelta.mjs:669 |
+| `dispute-sides-too-few` | 新立爭議少於兩方 | src/stores/coreDelta.mjs:729 |
+| `dispute-side-no-position` | 爭議有一方缺立場 | src/stores/coreDelta.mjs:736 |
+| `dispute-side-no-source` | 爭議有一方無本批出處亦無所引主張 | src/stores/coreDelta.mjs:751 |
+| `dispute-status-invalid` | 爭議之 status 非 open 或 resolved | src/stores/coreDelta.mjs:719 |
+| `same-doc-pair` | 同篇正反不成爭議(含併後之同篇成對) | src/stores/coreDelta.mjs:778、1062 |
+| `essence-duplicate` | 同一差量有多個 essence | src/stores/coreDelta.mjs:963 |
+| `essence-claims-required` | essence 未引任何主張 | src/stores/coreDelta.mjs:998 |
+| `merge-invalid-from` | merge 之 from 為空或含 into | src/stores/coreDelta.mjs:1049 |
+| `merge-text-overwrite` | 合併稿未保有被併項過半內容 | src/stores/coreDelta.mjs:1084 |
+| `merge-dispute-clash` | 合併會使爭議之不同方指向同一主張 | src/stores/coreDelta.mjs:1103 |
+| `split-parts-invalid` | split 之 parts 不在 2～8 條 | src/stores/coreDelta.mjs:1160 |
+| `split-part-not-subset` | split 之某條不是原文之子集 | src/stores/coreDelta.mjs:1170 |
+| `split-coverage-low` | split 各條合起來未涵蓋原文 | src/stores/coreDelta.mjs:1175 |
+| `refacet-invalid` | refacet 缺 from 或 to,或兩者相同 | src/stores/coreDelta.mjs:1252 |
+| `refacet-no-match` | refacet 無對應面向之主張 | src/stores/coreDelta.mjs:1257 |
+| `dissolve-side-unconvertible` | 爭議拆解時某方無法轉為主張 | src/stores/coreDelta.mjs:844 |
 | `unclassified` | 未歸類(安全網:出現即表示有分支漏標) | (安全網;無分支) |
 
 #### integrateRejected(integrateRejectedBy；和＝integrateRejected；日誌行 提煉整合拒收)
 
 | 型別碼 | 說明 | 分支 file:line |
 |---|---|---|
-| `via-missing` | via 未指回任何候選操作(整合不可新增候選沒有之操作) | src/workflow/candidates.mjs:233 |
-| `op-type-changed` | 操作種類與所引候選不同(整合不可改變操作種類) | src/workflow/candidates.mjs:235 |
-| `target-mismatch` | 操作之目標與所引候選不同(整合不可改變目標) | src/workflow/candidates.mjs:241 |
-| `source-not-in-candidates` | 出處不在所引候選之出處內 | src/workflow/candidates.mjs:244 |
-| `text-diverged` | 文字與所引候選差異過大(整合不可改寫成候選沒有之內容) | src/workflow/candidates.mjs:248 |
+| `via-missing` | via 未指回任何候選操作(整合不可新增候選沒有之操作) | src/workflow/candidates.mjs:272 |
+| `op-type-changed` | 操作種類與所引候選不同(整合不可改變操作種類) | src/workflow/candidates.mjs:274 |
+| `target-mismatch` | 操作之目標與所引候選不同(整合不可改變目標);或未給選填之目標而所引候選之值不一 | src/workflow/candidates.mjs:280、281 |
+| `source-not-in-candidates` | 出處不在所引候選之出處內 | src/workflow/candidates.mjs:284 |
+| `text-diverged` | 文字與所引候選差異過大(整合不可改寫成候選沒有之內容) | src/workflow/candidates.mjs:288 |
 | `unclassified` | 未歸類(安全網) | (安全網;無分支) |
 
 #### guard(guardBy；和＝guardRejected；日誌行 提煉守門)
 
 | 型別碼 | 說明 | 分支 file:line |
 |---|---|---|
-| `target-not-in-prompt` | 目標只見索引行、未於提示詞附全文(只見索引行之條目不可改狀態) | src/standards/opGuards.mjs:174 |
+| `target-not-in-prompt` | 目標只見索引行、未於提示詞附全文(只見索引行之條目不可改狀態) | src/standards/opGuards.mjs:178 |
 | `unclassified` | 未歸類(安全網) | (安全網;無分支) |
 
 #### reviseBlocked(reviseBlockedBy；和＝patchBlocked；日誌行 提煉修訂擋下)
 
 | 型別碼 | 說明 | 分支 file:line |
 |---|---|---|
-| `op-not-found` | 補丁指向之操作找不到 | src/workflow/reviewGuards.mjs:181、203 |
-| `removal-dispute-not-offtopic` | 爭議類操作之移除理由不是「離題」(假爭議不是移除理由) | src/workflow/reviewGuards.mjs:150 |
-| `severity-too-low` | 建設性操作以中低嚴重度之意見移除(只准重複或高嚴重度之離題／捏造) | src/workflow/reviewGuards.mjs:144、154 |
-| `no-editable-field` | 改寫不含該操作之可改欄位 | src/workflow/reviewGuards.mjs:218 |
-| `text-overwrite` | 改寫文字未保有原文過半 | src/workflow/reviewGuards.mjs:235 |
-| `guard-rejected` | 改寫或新增之操作過不了操作守門 | src/workflow/reviewGuards.mjs:237、261 |
-| `over-limit` | 補丁使本條超限(套用時必被拒收) | src/workflow/reviewGuards.mjs:240、263 |
-| `new-standard-issue` | 補丁使本條新增檢定標準問題 | src/workflow/reviewGuards.mjs:247 |
-| `add-op-missing` | 補丁新增缺 op | src/workflow/reviewGuards.mjs:258 |
-| `add-needs-issue` | 補丁新增未對應任何審計意見 | src/workflow/reviewGuards.mjs:259 |
-| `add-standard-issue` | 補丁新增之操作未達檢定標準 | src/workflow/reviewGuards.mjs:267 |
+| `op-not-found` | 補丁指向之操作找不到 | src/workflow/reviewGuards.mjs:186、214 |
+| `removal-dispute-not-offtopic` | 爭議類操作之移除理由不是「離題」(假爭議不是移除理由) | src/workflow/reviewGuards.mjs:153 |
+| `severity-too-low` | 建設性操作以中低嚴重度之意見移除(只准重複或高嚴重度之離題／捏造) | src/workflow/reviewGuards.mjs:157 |
+| `no-editable-field` | 改寫不含該操作之可改欄位 | src/workflow/reviewGuards.mjs:231 |
+| `text-overwrite` | 改寫文字未保有原文過半 | src/workflow/reviewGuards.mjs:250 |
+| `guard-rejected` | 改寫或新增之操作過不了操作守門 | src/workflow/reviewGuards.mjs:254、288 |
+| `over-limit` | 補丁使本條超限(套用時必被拒收) | src/workflow/reviewGuards.mjs:259、292 |
+| `new-standard-issue` | 補丁使本條新增檢定標準問題 | src/workflow/reviewGuards.mjs:268 |
+| `add-op-missing` | 補丁新增缺 op | src/workflow/reviewGuards.mjs:281 |
+| `add-needs-issue` | 補丁新增未對應任何審計意見 | src/workflow/reviewGuards.mjs:284 |
+| `add-standard-issue` | 補丁新增之操作未達檢定標準 | src/workflow/reviewGuards.mjs:298 |
 | `unclassified` | 未歸類(安全網) | (安全網;無分支) |
 
 #### acceptDropped(acceptDroppedBy；和＝opsDropped；日誌行 提煉終審剔除)
@@ -158,13 +159,13 @@
 
 | # | 站點 file:line | changelog `mode` | produced.stage | produced 之來源（呼叫端 file:line） |
 |---|---|---|---|---|
-| 1 | `src/stores/coreDelta.mjs:1287`（`applyDelta`） | `delta`／`consolidate`／`essence`／`pending`／失撐／存量專步…（`ctx.step`） | `extract`／`regen-core`（AI） | `ctx.meta.produced`＝各 pass 之 `producedMetaOf(o.producedOf)`：`runPass.mjs:555`、`pending.mjs:209`、`orphanPass.mjs:124`、`disputePass.mjs:161`、`supportStockPass.mjs:204`（皆經 `applyWithInvariants`） |
-| 2 | `src/ops/rollbackCore.mjs:139` | `rollback` | `rollback` | 同處（`rollbackCore` 本身組，§2.1 單一形；`stamp` 恆 `null`——維運入口，無輪次） |
-| 3 | `src/stores/coreState.mjs:691`（`reviveItems`） | `revive` | `standards-fix` | `src/ops/reviveClaims.mjs:183`（`opt.stamp`；試算 `:163` 不寫入） |
-| 4 | `src/stores/coreState.mjs:788`（`withdrawSources`；僅升版者寫） | `withdraw`／`restore` | `standards-fix` | `src/stages/extractMaintain.mjs:279`（`env.roundStamp`） |
-| 5 | `src/standards/coreStockFix.mjs:161`（`coreFixOf`；僅升版〔ES3 有改〕者寫） | `stock-fix` | `standards-fix` | `src/standards/stockFix.mjs:282`（`applyCoreStockFix` 之套用路徑；`opt.stamp`；預演 `:185` 與連鎖斷言重跑 `:413` 不寫） |
+| 1 | `src/stores/coreDelta.mjs:1311`（`applyDelta`） | `delta`／`consolidate`／`essence`／`pending`／失撐／存量專步…（`ctx.step`） | `extract`／`regen-core`（AI） | `ctx.meta.produced`＝各 pass 之 `producedMetaOf(o.producedOf)`：`runPass.mjs:564`、`pending.mjs:211`、`orphanPass.mjs:124`、`disputePass.mjs:161`、`supportStockPass.mjs:204`（皆經 `applyWithInvariants`） |
+| 2 | `src/ops/rollbackCore.mjs:222` | `rollback` | `rollback` | 同處（`rollbackCore` 本身組，§2.1 單一形；`stamp` 恆 `null`——維運入口，無輪次） |
+| 3 | `src/stores/coreState.mjs:693`（`reviveItems`） | `revive` | `standards-fix` | `src/ops/reviveClaims.mjs:220`（`opt.stamp`；試算 `:199` 不寫入） |
+| 4 | `src/stores/coreState.mjs:790`（`withdrawSources`；僅升版者寫） | `withdraw`／`restore` | `standards-fix` | `src/stages/extractMaintain.mjs:331`（`env.roundStamp`） |
+| 5 | `src/standards/coreStockFix.mjs:163`（`coreFixOf`；僅升版〔ES3 有改〕者寫） | `stock-fix` | `standards-fix` | `src/standards/stockFix.mjs:403`（`applyCoreStockFix` 之套用路徑；`opt.stamp`；預演 `:270` 與連鎖斷言重跑 `:550` 不寫） |
 
-  非 changelog 寫入站點（不需 produced）：`rollbackCoreStockFix`（`stockFix.mjs:474`）寫回處置前之整份狀態而不新寫 changelog；只移出已見（ES5）、只落帳（rev 升）、證據重算之寫入不升版故不寫 changelog；`bench／esCases／opStandards／candidates` 之 `applyDelta` 為記憶體內試算不落盤。`withdrawSources` 無受影響條目（不升版）者不寫 changelog。
+  非 changelog 寫入站點（不需 produced）：`rollbackCoreStockFix`（`stockFix.mjs:476`）寫回處置前之整份狀態而不新寫 changelog；只移出已見（ES5）、只落帳（rev 升）、證據重算之寫入不升版故不寫 changelog；`bench／esCases／opStandards／candidates` 之 `applyDelta` 為記憶體內試算不落盤。`withdrawSources` 無受影響條目（不升版）者不寫 changelog。
 - **產出鏈組不出**（stamp、套件版或時刻不合共用件格式；程式之錯）：該版 changelog 缺 `produced`，WARN `提煉產出鏈組不出[概念]：…`（須見，已入 `EXTRACT_LOG_MUST_SEE`）；不拖垮該 pass。
 - 測試：`unit-extract-provenance`（P1 一輪之 steps／stamp／pkg／at／promptFp、十四角色逐一實跑得指紋、revise 步、輪次外 stamp null；P2 遞補與 failures、整條鏈皆敗不入、純函數與靜態掃描〔五個 pass 皆接 `producedMetaOf`〕；P5 既有 meta 並存；P3 總組裝之兩輪 stamp 等於各自 run.json、重練後第一版 regen-core；P6 `standardsFixProducedOf` 之形與 stamp 檢核、三個純函數之 produced 參數〔給／未給／未升版〕、changelog 寫入站點全集之靜態掃描、撤出處／恢復之輪次內外 stamp、依產出鏈取回〔`stage: 'standards-fix'` 選得到、`provider` 成交者選不到、`provider: null` 恰選到〕）；站點案分置：存量處置 `unit-extract-stockfix`〈產出鏈(EXT-39…)〉（stamp 內外、不合式拋且未寫未記帳、只移出已見不寫 changelog、選件）、還原撤回 `unit-extract-stage`〈reviveClaims 之產出鏈〉（stamp 內外、不合式拋且未寫、選件）、撤出處／恢復之總組裝 `unit-flow-extract` F4（stamp＝該輪 run.json 之 stamp）。
 
@@ -174,8 +175,9 @@
 - **規則**：①回退來源**唯一為 `.prev`**，且須 `.prev.version === toVersion < 現版`（未給 toVersion＝上一份之版本，即前一版）；不是者明確拒絕（`ok:false`＋`refused` 原因碼：`no-core`、`state-unreadable`、`no-prev`、`to-version-invalid`、`to-version-not-lower`、`version-unavailable`、`prev-mismatch`、`rollback-unfinished`〔同鍵有未完成之回退而所給之 toVersion 不是其所退回之版本〕；常數 `ROLLBACK_REFUSED`），不改任何東西；②被回退之版本封存＝現版狀態檔複本（`<id>.state.json.rollback-<stamp>`，`coreStore.snapshot`；主檔仍在直到被新內容以 CAS 取代，無空窗）；③寫回 `.prev` 之內容＋一筆 changelog `{ version:toVersion, mode:'rollback', batch:(回退後版本末筆之 batch), from, by, produced }`，`produced`＝規格 §2.1 之不呼叫 AI 之單一形 `{ stage:'rollback', seat:null, provider:null, stamp:null, pkg, at }`（共用件之 steps 不收空陣列，故不用 `steps: []`）；`version` 即 toVersion、`rev` 續增（CAS）；④md 與 cores 記錄以 `writeProjections` 重渲染（需 `opt.domain`＝管線所用之 domain）；回退後之 md 與該版當時之 md 逐位元組同（`renderHashes` 取現版者，不誤報手改；changelog 末筆沿用該版之 batch 使 front matter 之 notes 同）；⑤該核心之待判結案（`coreHoldsToCloseOf`，與 `regenCore` 同一份：未結與已豁免之筆記層、爭議、主張、核心待判）；已用筆記（`consumed`）、已見（`seen`）、已見衝突隨狀態回到該版——被回退之版本所消化之筆記回到未消化，下一輪依既有選篇重新處理；⑥`opt.lockFile` 給了即取鎖（管線持鎖中拒絕）；`opt.dryRun` 只驗與列 plan。
 - **`coreVersionsByProvenance(stores, { dirs, stamp?, stage?, provider?, seat?, since?, until? }) → [{ concept, version, produced }]`**（`ops/coreVersionsByProvenance.mjs`；純讀）：逐核心讀狀態檔之 changelog，取 `produced` 合於條件者；條件皆「且」；多步者之 `provider`／`seat` 比對 steps，**兩者並給時須同一步**；單一形（如回退之 null／null）比對頂層；`since`／`until` 比對 `produced.at`（含界；帶時差之時刻字串、毫秒數、`Date`）；無 `produced` 之舊記錄不出現；被回退而封存之版本不在現行狀態故不出現。`opt` 只收一般物件（承自原型之條件不入未知鍵之檢查，誤拼時會放寬成全部）。選件之後之重處理或撤出走既有路徑（重審、`regenCore`、`rollbackCore`）。
   - **條件給了而無效即拋，不改用預設，且先於讀集合**：未知之鍵（可用鍵 `OPT_KEYS`，含 `dirs`；經抓取套件之 `checkKeys`）、`stamp`／`stage`／`provider` 非字串或 null、`seat` 非有限數字、字串或 null、時刻不合、`since` 晚於 `until`。為何：丟掉一個條件會放寬成全部有產出鏈之版本，而選件之後接的是撤出。各條件只讀一次（驗的值即比對的值）；訊息不回顯值。
+  - **狀態檔不可用者拋，不略過**：讀不到、毀損而無上一版、非本格式版本者（`loadUsable` 之 `readable` 為否而非 `missing`），其版本是否合於條件無從得知，列出核心 id 與原因而拋；沒有狀態檔者不列。為何同上：名單少列即漏撤，而呼叫端看不出來。測試：`unit-extract-provenance`。
   - 盤點：`git grep -nE "= condOf\(opt\.|sinceIn|untilIn|OPT_KEYS" -- src/ops/coreVersionsByProvenance.mjs` → 等值條件四個各一次、時刻條件二個自同一次解構、鍵清單一份；新增條件須同時入 `OPT_KEYS`、檢核與 README §13。
-- **寫入前備妥、寫入後可續作**：`rollbackCore` 之材料（筆記全表、推定判定、試渲染一次）於任何寫入前讀畢，讀不到或版型拋錯即拋，什麼都沒改；寫入順序＝封存複本 → 投影未完成之標記（dirty）→ 狀態 → 投影 → 結案待判。標記或狀態未寫入者撤回本次所立之標記與複本（原有之標記保留；撤不掉者寫明於訊息、不拋）。狀態已寫而其後中斷者，**重跑同一指令即續作**：現版末筆 changelog 為 rollback，且標記仍在或仍有登錄時刻不晚於該次回退之待判 → 只補投影與結案，不再封存、不再寫沿革、`archived` 為空；同鍵有兩個以上之核心者，未完成之回退先於主核心（EXT-43 第 10 項）；未重跑者由管線下一輪之 dirty 補做接續投影。預演（`dryRun`）不讀時鐘；其餘各路徑（含只結案待判之續作）於任何寫入前先驗 `iso8()` 與 `stamp8()`，給了 `opt.stamp` 者亦驗。
+- **寫入前備妥、寫入後可續作**：`rollbackCore` 之材料（筆記全表、推定判定、試渲染一次）於任何寫入前讀畢，讀不到或版型拋錯即拋，什麼都沒改；寫入順序＝封存複本 → 投影未完成之標記（dirty）→ 狀態 → 投影 → 結案待判。標記或狀態未寫入者撤回本次所立之標記與複本（原有之標記保留；撤不掉者寫明於訊息、不拋）。狀態已寫而其後中斷者，**重跑同一指令即續作**：現版末筆 changelog 為 rollback，且標記仍在或仍有登錄時刻不晚於該次回退之待判 → 只補投影與結案，不再封存、不再寫沿革、`archived` 為空；同鍵有兩個以上之核心者，未完成之回退先於主核心（EXT-43 第 10 項）；未重跑者由管線下一輪之 dirty 補做接續投影。預演（`dryRun`）不讀時鐘；其餘各路徑（含拒絕與只結案待判之續作）先於取鎖驗 `iso8()` 與 `stamp8()`，給了 `opt.stamp` 者亦驗，取鎖後於寫入前另取所用之值（EXT-44）。
 - **寫入次序：正本先、`.prev` 後**（`coreStore.save`）：正本寫入失敗者磁碟內容不變；正本已寫即為已提交，其後 `.prev` 寫入失敗者只回報（`提煉維護失敗[…]`；`rollbackCore` 寫於 `messages`）並續行，`.prev` 維持更早之一份。為何：先寫 `.prev` 者，正本改名失敗時兩份皆為現版，唯一之舊版即失。依賴原次序（先 `.prev`）之處與現行行為：
 
   | 依賴處 | 原先依賴什麼 | 現行行為 |

@@ -23,8 +23,8 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
-import { jsonClone as clone, makeProduced, msOfTimeTZParam, normalizeConcept, oneline, pkgIdOf, resolveClockCfg, resolveHold } from '../core/capturePackage.mjs'
-import { strictReader, boolOf, estrOf, fileStampArg, stampOf } from '../core/extractOptions.mjs'
+import { jsonClone as clone, makeProduced, normalizeConcept, oneline, pkgIdOf, resolveHold } from '../core/capturePackage.mjs'
+import { strictReader, boolOf, estrOf, stampOf } from '../core/extractOptions.mjs'
 import { intOr } from '../core/readValues.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
 import { twinsOf } from '../stores/conceptSelection.mjs'
@@ -34,7 +34,7 @@ import { createNoTopCache } from '../stores/contentCache.mjs'
 import { renderOf, writeProjections } from '../stores/coreProjection.mjs'
 import { NO_TOP_CACHE_FILE } from '../stores/extractFiles.mjs'
 import { EXTRACT_API_HINT, coreHoldsToCloseOf } from '../stores/extractHolds.mjs'
-import { lockOptOf, runInOpLock } from './opLock.mjs'
+import { lockOptOf, opClockOf, runInOpLock } from './opLock.mjs'
 import { rollbackTargetOf } from './opTarget.mjs'
 
 /** rollbackCore 可給之選項鍵 */
@@ -81,7 +81,7 @@ export const ROLLBACK_REFUSED = Object.freeze({
  *   執行鎖釋放失敗者 messages 末項寫明(ok 不變);本體拋錯而釋放亦失敗者拋新錯誤(訊息＝原錯誤之訊息加該說明,cause 為原錯誤,原有之 code 帶出)
  * @throws {Error} stores 缺必要方法、opt.dirs 缺 core／state、opt.domain 缺 renderState、opt 含不認得之鍵、或 lockFile／staleMs／stamp／by／dryRun 給了而無效
  *   (訊息「invalid opt.<鍵>: must be <種類>」)時拋出,皆先於任何讀寫;時鐘之寫入時刻非帶時差之時刻字串
- *   (invalid opt.clock.iso8(): …)或不合產出鏈之格式、stamp8() 不能作檔名(invalid opt.clock.stamp8(): …)時拋出(任何寫入前;預演不取、不檢)
+ *   (invalid opt.clock.iso8(): …)或不合產出鏈之格式、stamp8() 不能作檔名(invalid opt.clock.stamp8(): …)時拋出(先於取鎖;預演不取、不驗)
  * @example
  * need test in nodejs.
  *
@@ -117,26 +117,28 @@ export async function rollbackCore(stores, conceptArg, opt = {}) {
     const fail = (refused, text, extra = {}) => ({ ok: false, refused, notFound: refused === ROLLBACK_REFUSED.noCore, archived: [], holdsResolved: [], messages: [...messages, text], ...extra })
     if (!isestr(conceptArg)) return fail(ROLLBACK_REFUSED.noCore, `找不到概念「${conceptArg}」的核心知識`)
 
+    // 寫入時刻、封存檔名之時戳與產出鏈(不呼叫 AI;輪次外 stamp 為 null):時刻須帶時差且為產出鏈之格式(Z、毫秒由 makeProduced 拒),時戳須能作檔名(給了 opt.stamp
+    //   或只結案待判者亦驗)。先驗再取鎖(ops/opLock 檔頭),取鎖後於寫入前另取;預演不取、不驗
+    const clock = opClockOf(opt.clock, 'opt.clock')
+    const timeOf = () => {
+        const at = clock.iso8()
+        const stampNow = clock.stamp8()
+        return { at, stamp: ownStamp ?? stampNow, produced: makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at }) }
+    }
+    if (!dryRun) timeOf()
+
     stores = intakeStoresOf(stores)
     return runInOpLock(lockOpt, {
         onLocked: (m) => ({ ok: false, locked: true, archived: [], holdsResolved: [], messages: [`管線執行中，未回退：${m}`] }),
         onLeft: (r, why) => ({ ...r, messages: [...r.messages, why] }),
         body: async () => {
             const dirs = opt.dirs
-            const clock = isfun(opt.clock?.iso8) && isfun(opt.clock?.stamp8) ? opt.clock : resolveClockCfg(opt.clock)
             const by = ownBy ? intakeLineOf(ownBy) : 'api'
             const key = normalizeConcept(conceptArg)
             const cores = await stores.cores.select()
             const log = lineLogOf({ warn: (m) => messages.push(m) })
             const store = coreStoreOf(dirs, { log })
             const aux = coreAuxDirs(dirs)
-            // 寫入時刻與時戳(只於真要寫入時取;預演不取):時刻須帶時差,時戳須能作檔名(給了 opt.stamp 或只結案待判者亦驗,同 regenCore),不合即拋
-            const timeOf = () => {
-                const at = clock.iso8()
-                msOfTimeTZParam(at, 'opt.clock.iso8()', { required: true })
-                const stampNow = fileStampArg(clock.stamp8())
-                return { at, stamp: ownStamp ?? stampNow }
-            }
             // 投影之材料:筆記全表與出處之推定判定(逐篇讀 md 者只讀一次,寫入前之渲染已讀者寫入後不再讀)
             const envOf = async ({ at, stamp }) => {
                 const notesById = new Map((await stores.notes.select()).map((n) => [n.id, n]))
@@ -211,11 +213,9 @@ export async function rollbackCore(stores, conceptArg, opt = {}) {
                 return { ok: true, dryRun: true, ...info, archived: [], holdsResolved: [], plan: { coreId: id, fromVersion: from, toVersion: to, archive: true, holds: holds.map((h) => h.id) }, messages }
             }
 
-            // 寫入時刻先驗、產出鏈先組(不呼叫 AI;輪次外 stamp 為 null),皆於任何寫入前:時鐘值須帶時差(null、undefined 在 makeProduced 視為未給而取現在,
-            //   原值到寫投影時才拋——狀態已回退);帶時差而非產出鏈之格式(Z、毫秒)由 makeProduced 拒。不合即拋,不留封存複本
+            // 寫入時刻與產出鏈於任何寫入前取(取鎖後之時鐘值亦驗:不合者到寫投影時才拋,狀態已回退)
             const now = timeOf()
-            const { at } = now
-            const produced = makeProduced({ stamp: null, stage: 'rollback', seat: null, provider: null, pkg: pkgIdOf(import.meta.url), at })
+            const { at, produced } = now
             // ③回退後之狀態:.prev 之內容＋一筆 rollback 之 changelog(produced 見上)
             const restored = clone(prev.state)
             const lastBatch = Array.isArray(restored.changelog?.[restored.changelog.length - 1]?.batch) ? restored.changelog[restored.changelog.length - 1].batch : []

@@ -15,12 +15,12 @@ import fs from 'fs'
 import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import { appendJsonlRows, oneline, jsonClone as clone } from '../core/capturePackage.mjs'
-import { entryExists } from '../core/entryExists.mjs'
+import { appendJsonlRows, entryExists, oneline, jsonClone as clone } from '../core/capturePackage.mjs'
 import { lineLogOf } from '../core/textSafe.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
 import { openDeletions } from '../core/relatePackage.mjs'
-import { isPrimaryCore } from '../stores/conceptSelection.mjs'
+import { liveCoresOf } from '../stores/conceptSelection.mjs'
+import { edgesTouchingOf, primaryIndexOf } from '../stores/coreIndex.mjs'
 import { saveNoTopCache } from '../stores/contentCache.mjs'
 import { evidenceSnapshot, persistMechanical, recordOf, renderOf, repairCore, writeProjections } from '../stores/coreProjection.mjs'
 import { clearDirty, coreMdFileOf, hasMarker, regenHeldOf } from '../stores/coreResume.mjs'
@@ -51,9 +51,11 @@ const STATE_REPAIR_FUSE = 5
  * @param {Object} log 輸入日誌
  * @returns {void} 無回傳值(就地清帳、刪除已完成之意圖)
  * @example
- * need test in nodejs.
- *
- * consumeRegenIntents({ dirs, ledger, stamp }, log)
+ * writeRegenIntents(dirs, { cores: { c1: { key: '黑洞', scope: 'concept', concept: '黑洞', done: false } } })
+ * const env = { dirs, ledger: createExtractLedger(path.join(dirs.state, ATTEMPTS_FILE)), stamp: '20261102000000' }
+ * consumeRegenIntents(env, log)
+ * console.log(env.regenHeld.hasId('c1'), env.regenHeld.hasId('c2'))
+ * // => true false
  */
 export function consumeRegenIntents(env, log) {
     log = lineLogOf(log)
@@ -102,7 +104,8 @@ export function consumeRegenIntents(env, log) {
  * @example
  * need test in nodejs.
  *
- * await redoDirtyProjections({ aux, cores, dirs, store }, domain, log, stat)
+ * const stat = { repaired: 0, maintainFailed: 0 }
+ * await redoDirtyProjections(env, domain, log, stat)
  * console.log(stat.repaired)
  */
 export async function redoDirtyProjections(env, domain, log, stat) {
@@ -167,7 +170,7 @@ function finishImpact(env, log, stat) {
         appendJsonlRows(path.join(state, IMPACT_LEDGER_FILE), rows) // 抓取套件之 JSONL 共用件(建目錄、先補尾換行;空列不寫)
         const retry = {}
         const badRecs = []
-        for (const rec of env.cores.filter((c) => isPrimaryCore(c, env.cores))) {
+        for (const rec of env.cores.filter(primaryIndexOf(liveCoresOf(env.cores)).isPrimary)) {
             if (im.done.has(rec.id)) continue
             // 逐核心隔離:一筆記錄或其留待之事件壞了(錯形狀),其餘核心之留待照寫;壞者之事件保留原樣留待下輪(不丟)
             try {
@@ -210,8 +213,8 @@ function finishImpact(env, log, stat) {
  * @example
  * need test in nodejs.
  *
- * const stat = { repaired: 0 }
- * await maintainCores(env, domain, log, stat, 4)
+ * await maintainCores(env, domain, log, stat, settings.extract) // stat 為 extractStatInit() 之產物
+ * console.log(stat.repaired)
  */
 export async function maintainCores(env, domain, log, stat, k) {
     log = lineLogOf(log)
@@ -228,6 +231,7 @@ export async function maintainCores(env, domain, log, stat, k) {
     const bodyOf = (nid) => cache.bodyOf(env.notesById.get(nid))
     // 衝突邊之兩端(③′之二 ES5 回頭檢查之判定材料;與符合度掃描 es5CtxOf 同為衝突型之現行邊——relEdges 讀入時型別已以現名呈現)
     const conflictEnds = new Map(env.relEdges.map((e) => [e.id, [e.from, e.to]]))
+    const conflictsTouching = edgesTouchingOf(env.relEdges)
     const titleOf = (nid) => env.notesById.get(nid)?.title || nid
     // 出處版本紀錄:內容鍵＋版本＋正文雜湊(與章節設定無關;換版時分辨格式變動與真實修訂)
     const seenOf = (nid, kk) => {
@@ -239,7 +243,7 @@ export async function maintainCores(env, domain, log, stat, k) {
     // 壞檔之全量處置(選中與否皆修;熔斷見 STATE_REPAIR_FUSE):上一版救得回者修復(隔離、高水位、落盤、投影),救不回者隔離並 ERROR
     let fuse = 0
     let fused = false
-    for (const rec of env.cores.filter((c) => isPrimaryCore(c, env.cores))) {
+    for (const rec of env.cores.filter(primaryIndexOf(liveCoresOf(env.cores)).isPrimary)) {
         // 本輪投影補做已失敗者不再維護(已計一次、標記仍在),打掉重練未完成者亦不動(照常維護會由上一版重建出被打掉之核心);
         //   其重設內容基準之指示與關聯變更之事件皆留待下輪(同維護失敗者)
         if (env.redoFailed?.has(rec.id) || env.regenHeld?.hasId(rec.id)) {
@@ -281,7 +285,7 @@ export async function maintainCores(env, domain, log, stat, k) {
                     }
                 }
                 const consumed = new Set(s.consumed || [])
-                s.seenConflicts = [...new Set([...(s.seenConflicts || []), ...env.relEdges.filter((e) => consumed.has(e.from) || consumed.has(e.to)).map((e) => e.id)])]
+                s.seenConflicts = [...new Set([...(s.seenConflicts || []), ...conflictsTouching(consumed).map((e) => e.id)])]
                 s.lineage = { at: env.at }
                 touched = true
                 stat.baselined++

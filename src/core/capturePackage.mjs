@@ -23,6 +23,8 @@ export {
     resolveLocale, scriptOf, scriptApplies, SCRIPT_NA_DETAIL,
     sha1, normalizeConcept, noteConceptsOf, noteDocIdOf, noteCreatedMsOf, NOTE_FIELDS, slugify,
     oneline, readJson, writeFileAtomic, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, cutAtChar, isDirectRun, canonOf, sameValue,
+    // 路徑上有無項目(只在確定沒有時回 false,讀不到即拋;src 不用 existsSync)、同名對象之重送判定(維運函數以名稱選對象者)
+    entryExists, resendTargetOf,
     acquireLock,
     // ── ② 設定合併規則、席位之形狀與席位表、AI 調度層之設定段之 schema(預設取摘要套件之 ai 段)、不認得之鍵之問題、詞彙(抓取共用之鍵;
     //   詞彙表解析之共用件——頭之政策、子集、guide 之合併)──
@@ -38,7 +40,7 @@ export {
     checkStageConfig, checkOptionalCollections, resolveLmdbCfg,
     resolveLogFactory, resolveAfterRun, checkAiAdapter, createRoundLog, buildAiAdapter, startupWarningsOf, featureProblemsOf,
     createStoreOpener, pipelineNameOf, createRoundRunner, assemblyInfoOf, composeNamespaces,
-    applyConceptFold, captureNetGuardOf,
+    conceptFoldsOf, applyConceptFold, captureNetGuardOf,
     // ── ⑤ AI 回覆之 JSON 擷取(由後往前取第一段含指定鍵且合格者)──
     pickKeyedJson,
     // ── ⑥ 角色化評分核心(角色之定義、多角色之命令列〔含單角色之執行與準備〕、免費受測名單;角色作者之共用小件——含缺票之原因、同詞彙分頁、

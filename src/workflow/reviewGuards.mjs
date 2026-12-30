@@ -166,10 +166,11 @@ export function removalAllowed(op, state, issues, reason = '') {
  *        problemsOf?:(ops)=>Map(op → 檢定標準問題)(extract/standards/opStandards;給了即「補丁不得新增問題、新增須已合標準」) }
  * @returns {Object} 回傳 { ops, log:Array({act,ref,ok,why,kind?(被擋者之型別碼;core/rejectKinds 之 reviseBlocked 組)}), droppedRefs:Object(被移除之新項 ref → '修訂移除';交 applyDelta 之 ctx.droppedRefs——引用者拒收時寫明根因) }
  * @example
- * need test in nodejs.
- *
- * const r = applyPatch(ops, { edits: [{ ref: 'a1_0', fields: { text: '改寫後之主張' } }], adds: [], removes: [] }, { state, issues, guard })
- * console.log(r.ops.length)
+ * const ops = [{ _oid: 'a1_0', op: 'add', ref: 'r0', kind: 'rule', text: '盤內緣之溫度約為 100 度', sources: ['N1'] }]
+ * const issues = normalizeIssues([{ ref: 'a1_0', severity: '中', type: '依據與語氣不符', detail: '單一觀測寫成定論' }])
+ * const r = applyPatch(ops, { edits: [{ ref: 'a1_0', fields: { text: '單一觀測中，盤內緣之溫度約為 100 度' }, issue: 0 }], adds: [], removes: [] }, { state: emptyState(), issues, guard: (list) => ({ ops: list, rejected: [] }) })
+ * console.log(r.ops[0].text, r.log)
+ * // => 單一觀測中，盤內緣之溫度約為 100 度 [ { act: 'edit', ref: 'a1_0', ok: true, why: 'text' } ]
  */
 export function applyPatch(ops, patch, ctx = {}) {
     const issues = Array.isArray(ctx.issues) ? ctx.issues : []
@@ -314,10 +315,11 @@ export function applyPatch(ops, patch, ctx = {}) {
  * @param {Object} ctx 輸入 { state, issues }
  * @returns {Object} 回傳 { verdicts:Array(以 i 為鍵), blocked:Array({i,why}), rejected:Array({ i, reason }) }
  * @example
- * need test in nodejs.
- *
- * const g = gateVerdicts(ops, [{ i: 0, action: 'drop', reason: '離題' }], { state, issues })
- * console.log(g.rejected)
+ * const ops = [{ _oid: 'a1_0', op: 'add', kind: 'rule', text: '甲', sources: ['N1'] }]
+ * const verdicts = [{ i: 0, action: 'drop', reason: '離題' }, { i: 5, action: 'keep' }]
+ * const g = gateVerdicts(ops, verdicts, { state: emptyState(), issues: [] })
+ * console.log(g.verdicts.map((v) => v.action), g.blocked.map((x) => x.i), g.rejected.map((x) => x.i))
+ * // => [ 'keep' ] [ 0 ] [ 5 ]
  */
 export function gateVerdicts(ops, verdicts, ctx = {}) {
     const issues = Array.isArray(ctx.issues) ? ctx.issues : []

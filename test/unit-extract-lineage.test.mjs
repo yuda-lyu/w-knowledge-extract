@@ -371,7 +371,7 @@ describe('unit-extract-lineage', function() {
         const st = readState(env, rec.id)
         delete st.lineage
         st.seen = {}
-        st.seenConflicts = []
+        st.seenConflicts = ['e-prior']
         fs.writeFileSync(`${env.dirs.coreState}/${rec.id}.state.json`, JSON.stringify(st), 'utf8')
         await env.stores.relations.insertNew([{ id: 'e-b', from: 'b1', to: 'zz', type: '衝突或反例', reason: 'x' }])
         const ai = scriptAi({ draft: draftAll })
@@ -380,7 +380,7 @@ describe('unit-extract-lineage', function() {
         assert.equal(report.detail.baselined, 1)
         assert.equal(after.version, st.version, '不升版')
         assert.deepEqual(Object.keys(after.seen).sort(), ['b1', 'b2', 'b3'])
-        assert.ok(after.seenConflicts.includes('e-b'), '現存衝突邊入基準')
+        assert.deepEqual(after.seenConflicts.slice().sort(), ['e-b', 'e-prior'], '現存衝突邊入基準,既有之已見者保留')
         assert.equal(ai.calls.length, 0, '無 AI')
     })
 
@@ -646,6 +646,19 @@ describe('unit-extract-lineage', function() {
         assert.ok(st.consumed.includes('other1'), '夥伴被本核心消化')
     })
 
+    it('核心記錄未載 scope 者視同概念核心:重審項到期即排僅重審 pass', async () => {
+        const env = mkEnv(['s1', 's2', 's3'].map((id) => ({ id, concepts: ['動量八'] })), { extract: { recheck: { waitDays: 0 } } })
+        await runStage(env, scriptAi({ draft: draftAll }))
+        const { scope, ...rec } = await coreOf(env)
+        assert.equal(scope, 'concept', '前提:落盤時載 scope')
+        await env.stores.cores.replace(rec)
+        await env.stores.notes.insertNew([noteRow(env.dirs, { id: 'other3', concepts: ['別的概念'] })])
+        await env.stores.relations.insertNew([{ id: 'e-s', from: 'other3', to: 's2', type: '衝突或反例', reason: '結論相反', createdAt: '2026-10-01T00:00:00+08:00', updatedAt: '2026-10-01T00:00:00+08:00' }])
+        const skipAll = (p) => ({ ops: [], skipped: batchOf(p).map((x) => ({ note: x.code, reason: '重審無須變更' })) })
+        const { report } = await runStage(env, scriptAi({ draft: skipAll }))
+        assert.deepEqual([report.detail.recheckPasses, report.detail.failed], [1, 0])
+    })
+
     it('衝突型改名(檢定標準 RS1′;詞彙表 relationTypeRenames):關聯段改寫前,邊仍為舊名者提煉亦認得為衝突——脈絡以現名呈現、入 seenConflicts', async () => {
         const env = mkEnv(['q1', 'q2', 'q3'].map((id) => ({ id, concepts: ['動量六'] })), { extract: { recheck: { waitDays: 0 } } })
         env.domains.relate = createRelateDomain({ vocab: { relationTypes: ['前置概念', '互補搭配', '衝突', '延伸深化'], conflictType: '衝突', relationTypeRenames: { 衝突或反例: '衝突' } } })
@@ -832,6 +845,26 @@ describe('unit-extract-lineage', function() {
         assert.equal(ai.calls.length, 0, '無 AI')
         assert.equal(report.detail.conflictGonePruned, 1)
         assert.deepEqual(readState(env, rec.id).seenConflicts, ['e-q'], 'e-q 無事件:讀不到不等於撤銷,保留')
+    })
+
+    it('曾有撤銷事件而邊仍為衝突、其端點只見於爭議所引之已撤回主張 → 不當成衝突已撤銷(無 AI)', async () => {
+        // 規則:conflictGoneOf JSDoc「當下邊庫中它已非衝突」以全部衝突邊判定,不限於觸及核心依據者
+        const env = mkEnv(['r1', 'r2', 'r3'].map((id) => ({ id, concepts: ['動量七'] })), { relations: [{ id: 'e-r', from: 'r2', to: 'yy', type: '衝突或反例', reason: '相反' }] })
+        await runStage(env, scriptAi({ draft: draftAll }))
+        const rec = await coreOf(env)
+        const st = readState(env, rec.id)
+        const by = (nid) => st.claims.find((c) => c.sources.includes(nid)).id
+        const gone = { status: 'retracted', retractReason: '覆核無出處支持', statusNote: '覆核無出處支持' }
+        const claims = st.claims.map((c) => (c.id === by('r2') ? { ...c, ...gone } : c))
+        const sides = [{ position: '一', claims: [by('r1')], sources: ['r1'] }, { position: '二', claims: [by('r2')], sources: [] }]
+        const s1 = { ...st, claims, disputes: [{ id: 'D1', question: '何者為是', status: 'open', sides, sources: ['r1'], history: [], statusNote: '' }], nextId: { ...st.nextId, D: 2 } }
+        assert.deepEqual([s1.seenConflicts, citedNotesOf(s1).has('r2')], [['e-r'], false], '前提:見過該邊,而 r2 已非依據')
+        fs.writeFileSync(`${env.dirs.coreState}/${rec.id}.state.json`, JSON.stringify(s1), 'utf8')
+        appendConflictEvent(env.dirs.state, { edgeId: 'e-r', from: 'r2', to: 'yy', kind: 'downgrade', oldType: '衝突或反例', newType: '互補搭配', reason: '曾降級', note: 'r2', at: '2026-10-05T00:00:00+08:00' })
+        const ai = scriptAi({ draft: draftAll })
+        const { report } = await runStage(env, ai)
+        assert.deepEqual([ai.calls.length, report.detail.recheckConflictGone, report.detail.maintainFailed], [0, 0, 0])
+        assert.deepEqual(readState(env, rec.id).seenConflicts, ['e-r'])
     })
 
     // ─── 已見衝突之處置結構消失(檢定標準 ES5 回頭檢查;維護) ───

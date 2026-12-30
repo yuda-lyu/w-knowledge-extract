@@ -21,7 +21,7 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { normalizeConcept, resolveClockCfg, STATUS, strictTextOf as str, jsonClone as clone, holdKey, msOfTimeTZ, msOfTimeTZParam, resolveHold, noteDocIdOf } from '../core/capturePackage.mjs'
+import { normalizeConcept, STATUS, strictTextOf as str, jsonClone as clone, holdKey, msOfTimeTZ, resolveHold, noteDocIdOf } from '../core/capturePackage.mjs'
 import { strictReader, strListOf } from '../core/extractOptions.mjs'
 import { intakeLineOf, intakeStoresOf, lineLogOf } from '../core/textSafe.mjs'
 import { standardsFixProducedOf } from '../core/producedChain.mjs'
@@ -38,7 +38,7 @@ import { createContentCache } from '../stores/contentCache.mjs'
 import { coreMdFileOf, readMdStrict } from '../stores/coreResume.mjs'
 import { CONTENT_CACHE_FILE } from '../stores/extractFiles.mjs'
 import { coreWriterOf } from '../stores/coreProjection.mjs'
-import { lockOptOf, runInOpLock } from './opLock.mjs'
+import { lockOptOf, opClockOf, runInOpLock } from './opLock.mjs'
 
 /** reviveClaims 可給之選項鍵 */
 const REVIVE_OPT_KEYS = Object.freeze(['core', 'ids', 'by', 'ruling', 'lockFile', 'staleMs', 'stamp'])
@@ -76,7 +76,7 @@ function coreOfArg(cores, arg) {
  *   revived:Array(主張 id), resumed:Array(前次中斷而只結案待判者), holdsResolved:Array(登錄鍵), checks:Array(檢核紀錄鍵), errors:Array({ id, why };續作而有裁示後才登錄之待判者亦列) };
  *   執行鎖釋放失敗者 errors 末項寫明({ id:'', why };ok 不變);本體拋錯而釋放亦失敗者拋新錯誤(訊息＝原錯誤之訊息加該說明,cause 為原錯誤,原有之 code 帶出)
  * @throws {Error} deps 缺必要之集合、dirs 或 domain,opt 缺 core／ids／by／ruling、含不認得之鍵、ids 之元素非非空字串、lockFile／staleMs 給了而無效(皆先於任何讀寫)、
- *   opt.stamp 非 14 碼字串、自備時鐘之 iso8() 非帶時差之時刻字串時拋出(任何寫入前);寫入違反不變式或 CAS 衝突時拋出(未落盤;裁示紀錄已寫,待判不動——重跑即續作)
+ *   opt.stamp 非 14 碼字串、自備時鐘之 iso8() 非帶時差之時刻字串或 stamp8() 不能作檔名時拋出(訊息之名稱為 deps.clock.iso8()、deps.clock.stamp8();先於取鎖);寫入違反不變式或 CAS 衝突時拋出(未落盤;裁示紀錄已寫,待判不動——重跑即續作)
  * @example
  * need test in nodejs.
  *
@@ -103,6 +103,16 @@ export async function reviveClaims(deps, opt = {}) {
     const ruling = intakeLineOf(str(opt.ruling))
     if (!by || !ruling) throw new Error('還原撤回須記裁示者與裁示內容（opt.by、opt.ruling）')
 
+    // 寫入時刻與產出鏈(不呼叫 AI 之確定性寫入;stage standards-fix):時刻須帶時差(產出鏈把 null、undefined 視為未給而取現在,原值則寫入沿革與結案),
+    //   opt.stamp 不合即拋;落盤所取之時戳須能作檔名。先驗再取鎖(ops/opLock 檔頭),取鎖後於任何寫入前另取
+    const clock = opClockOf(deps.clock, 'deps.clock')
+    const rulingAtOf = () => {
+        const at = clock.iso8()
+        return { at, produced: standardsFixProducedOf({ stamp: opt.stamp ?? null, at }) }
+    }
+    rulingAtOf()
+    clock.stamp8()
+
     const none = { ok: false, notFound: false, core: '', concept: '', version: null, revived: [], resumed: [], holdsResolved: [], checks: [], errors: [] }
     return runInOpLock(lockOpt, {
         onLocked: (m) => ({ ...none, locked: true, errors: [{ id: '', why: `管線執行中，未還原：${m}` }] }),
@@ -110,13 +120,7 @@ export async function reviveClaims(deps, opt = {}) {
         body: async () => {
             const { dirs, domain } = deps
             const log = lineLogOf(deps.log || { info: () => {}, warn: () => {}, error: () => {} })
-            // 時鐘:落盤所讀之 iso8／stamp8 皆有者原樣採用;未給依預設時區建立(給了而不合者由 resolveClockCfg 拋)
-            const clock = isfun(deps.clock?.iso8) && isfun(deps.clock?.stamp8) ? deps.clock : resolveClockCfg(deps.clock)
-            const at = clock.iso8()
-            // 寫入時刻須帶時差(產出鏈把 null、undefined 視為未給而取現在,原值則寫入沿革與結案)
-            msOfTimeTZParam(at, 'deps.clock.iso8()', { required: true })
-            // 產出鏈(不呼叫 AI 之確定性寫入;stage standards-fix):任何寫入前先組(stamp 不合即拋)
-            const produced = standardsFixProducedOf({ stamp: opt.stamp ?? null, at })
+            const { at, produced } = rulingAtOf()
             const rec = coreOfArg(await stores.cores.select(), opt.core)
             if (!rec) return { ...none, notFound: true, errors: [{ id: '', why: `找不到核心「${opt.core}」` }] }
             const out = { ...none, core: rec.id, concept: rec.concept }

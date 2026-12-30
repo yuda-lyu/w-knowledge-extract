@@ -4,8 +4,9 @@
 //   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者:三個單一匯入點 core/capturePackage.mjs(抓取埠)、core/summarizePackage.mjs(摘要埠)、core/relatePackage.mjs(關聯埠)——不是本套件
-//     之公開模組;三套件之件自其套件取用。另七支為內部共用件(core/textSafe.mjs 外來文字之處置、core/extractOptions.mjs 選項之嚴格讀取、core/readValues.mjs 資料列之值之讀取與時刻比較、
-//     core/uniquePath.mjs 不撞名之檔名、ops/opLock.mjs 維運函數之執行鎖、stores/coreResume.mjs 中斷後接續之標記與檔名、stores/stateShape.mjs 狀態檔之形狀):
+//     之公開模組;三套件之件自其套件取用。另有內部共用件(core/textSafe.mjs 外來文字之處置、core/extractOptions.mjs 選項之嚴格讀取、
+//     core/readValues.mjs 資料列之值之讀取與時刻比較、core/uniquePath.mjs 不撞名之檔名、ops/opLock.mjs 維運函數之執行鎖、ops/opTarget.mjs 維運對象之定位、
+//     stores/coreIndex.mjs 主核心與邊之索引、stores/coreResume.mjs 中斷後接續之標記與檔名、stores/stateShape.mjs 狀態檔之形狀):
 //     只供各站點呼叫,不承諾介面
 //   ④拆檔不得隱性丟名:現入口之名集 ⊇ 拆檔前之名集(凍結之清單)
 // 名稱之全集由各公開模組之命名空間推導(不手寫全部名稱:他模組新增之匯出自然掛入);關鍵積木之抽查只列既有之名。
@@ -28,7 +29,7 @@ import { sourceFilesOf, lexSource } from './tools/captureForTest.mjs'
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // 不是公開模組:三個單一匯入點(轉出抓取／摘要／關聯套件之件)、內部共用件(名稱不在入口,見下「內部共用件」案)
-const INTERNAL = ['core/textSafe.mjs', 'core/extractOptions.mjs', 'core/entryExists.mjs', 'core/readValues.mjs', 'core/uniquePath.mjs', 'ops/opLock.mjs', 'ops/opTarget.mjs', 'stores/coreResume.mjs', 'stores/stateShape.mjs']
+const INTERNAL = ['core/textSafe.mjs', 'core/extractOptions.mjs', 'core/readValues.mjs', 'core/uniquePath.mjs', 'ops/opLock.mjs', 'ops/opTarget.mjs', 'stores/coreIndex.mjs', 'stores/coreResume.mjs', 'stores/stateShape.mjs']
 const NOT_PUBLIC = new Set(['core/capturePackage.mjs', 'core/summarizePackage.mjs', 'core/relatePackage.mjs', ...INTERNAL])
 
 // 入口中與抓取套件之件同一實體之名:提煉之 ai 段即抓取套件之 ai 段之 schema(以本套件之名別名轉出同一物件,不另寫)

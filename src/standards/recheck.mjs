@@ -86,6 +86,9 @@ export const URGENT_RECHECK_REASONS = Object.freeze([RECHECK_REASONS.changed, RE
 /** 湊批之重審理由(篇數達門檻或最舊者逾等待天數才到期):新判衝突、新關聯之夥伴 */
 const BATCHED_RECHECK_REASONS = new Set([RECHECK_REASONS.conflict, RECHECK_REASONS.partner])
 
+/** 選篇時各理由之先後(pickRecheck):立即到期者先(其序即 URGENT_RECHECK_REASONS),湊批者後 */
+const PICK_ORDER = Object.freeze([...URGENT_RECHECK_REASONS, ...BATCHED_RECHECK_REASONS])
+
 /** 狀態 impactRecheck 之合法理由(檢定標準 ES10) */
 const IMPACT_REASONS = new Set([RECHECK_REASONS.relationChanged, RECHECK_REASONS.conflictReason])
 
@@ -96,7 +99,7 @@ const IMPACT_REASONS = new Set([RECHECK_REASONS.relationChanged, RECHECK_REASONS
  *   partners(新關聯之夥伴:未消化、記錄在、md 讀得到、已就緒、所依之邊仍在)
  *
  * @param {Object} s 輸入狀態
- * @param {Object} o 輸入 { notesById:Map, conflictEdges:Array, keyOf:(nid)=>雜湊|null, version:內容鍵版本, conflictEvents?:Array, resend?:Array(筆記 id),
+ * @param {Object} o 輸入 { notesById:Map, conflictEdges:Array(當下之衝突型邊;可只給觸及被引用筆記者,此時另給 conflictIds), conflictIds?:Set(當下全部衝突型邊之 id;未給取自 conflictEdges), keyOf:(nid)=>雜湊|null, version:內容鍵版本, conflictEvents?:Array, resend?:Array(筆記 id),
  *   impact?:Boolean, readyOf?:(nid)=>Boolean, edgeOf?:(邊 id)=>邊|null(夥伴所依之邊;現存且非衝突型者) }
  * @returns {Array} 回傳 [{ id(要入批之筆記), reason:'changed'|'conflict'|'conflictGone'|'resend'|'relationChanged'|'conflictReason'|'partner', anchor?, edgeId?, at?, kind?, newType?, why? }]
  * @example
@@ -141,7 +144,7 @@ export function recheckItemsOf(s, o = {}) {
         out.push({ id, reason: RECHECK_REASONS.conflict, anchor, edgeId: e.id, at: str(e.updatedAt) || str(e.createdAt) })
     }
     if (isarr(o.conflictEvents) && o.conflictEvents.length) {
-        out.push(...conflictGoneOf(s, { conflictEvents: o.conflictEvents, conflictIds: new Set((isarr(o.conflictEdges) ? o.conflictEdges : []).map((e) => e.id)), notesById, keyOf }).items)
+        out.push(...conflictGoneOf(s, { conflictEvents: o.conflictEvents, conflictIds: o.conflictIds instanceof Set ? o.conflictIds : new Set((isarr(o.conflictEdges) ? o.conflictEdges : []).map((e) => e.id)), notesById, keyOf }).items)
     }
     // 關聯變更之影響(ES10):處置於維護時寫入狀態(relationImpact.impactOfCore),此處只依當下狀態篩出仍成立者
     if (o.impact === true) {
@@ -165,8 +168,8 @@ export function recheckItemsOf(s, o = {}) {
 }
 
 /**
- * 本批之重審筆記(至多 slots 篇,同一篇之多項併為一篇):changed 先、conflictGone 次之、relationChanged／conflictReason(關聯變更,ES10)再次、
- *   resend 再次、conflict 依邊時刻舊到新,partner(新關聯之夥伴,ES10)依時刻舊到新殿後
+ * 本批之重審筆記(至多 slots 篇,同一篇之多項併為一篇):changed 先、conflictGone 次之、relationChanged、conflictReason(關聯變更,ES10)再次、
+ *   resend 再次、conflict,partner(新關聯之夥伴,ES10)殿後;同一理由內依時刻舊到新、再依筆記 id(changed、resend 之項無時刻,只依 id)——取捨不隨輸入之次序
  *
  * @param {Array} items 輸入 recheckItemsOf 之產物
  * @param {Integer} slots 輸入至多幾篇
@@ -181,10 +184,9 @@ export function pickRecheck(items, slots, o = {}) {
     const n = intOr(slots, 0)
     if (!n || !isarr(items) || !items.length) return { ids: [], items: [] }
     const ex = new Set(isarr(o?.exclude) ? o.exclude : [])
-    const of = (reason) => (ex.has(reason) ? [] : items.filter((x) => x.reason === reason))
-    // 同一瞬間者依筆記 id:取捨不隨輸入之次序
-    const byAt = (list) => list.sort((x, y) => cmpTime(x.at, y.at) || cmp(str(x.id), str(y.id)))
-    const sorted = [...of(RECHECK_REASONS.changed), ...of(RECHECK_REASONS.conflictGone), ...of(RECHECK_REASONS.relationChanged), ...of(RECHECK_REASONS.conflictReason), ...of(RECHECK_REASONS.resend), ...byAt(of(RECHECK_REASONS.conflict)), ...byAt(of(RECHECK_REASONS.partner))]
+    // 同一理由內:時刻舊到新;同一瞬間或無時刻者依筆記 id
+    const of = (reason) => (ex.has(reason) ? [] : items.filter((x) => x.reason === reason).sort((x, y) => cmpTime(x.at, y.at) || cmp(str(x.id), str(y.id))))
+    const sorted = PICK_ORDER.flatMap(of)
     const ids = []
     for (const x of sorted) {
         if (ids.length >= n) break

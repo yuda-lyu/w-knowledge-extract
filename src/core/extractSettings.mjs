@@ -420,6 +420,7 @@ export const EXTRACT_SEAT_LABELS = seatLabelsFrom(EXTRACT_SEATS)
  *
  * @param {Object} settings 輸入已解析之設定(取 extract;本套件或組裝者之 resolve 產物皆可)
  * @returns {Object} 回傳 { '<設定路徑>': { use, fallback, … } }
+ * @throws {Error} 席位給了而不合格(非物件、缺 use、不認得之鍵等)時拋出;null 與未給者不列(抓取套件之 seatsFrom)
  * @example
  * console.log(Object.keys(extractSeatsOf(resolveExtractSettings({}))).length)
  * // => 7

@@ -13,7 +13,7 @@ import fs from 'fs'
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
-import { entryExists } from '../core/entryExists.mjs'
+import { entryExists } from '../core/capturePackage.mjs'
 import { readMd } from '../core/summarizePackage.mjs'
 import { mdHashOf } from './coreStore.mjs'
 import { coreLedgerKeyOf } from './extractLedger.mjs'
@@ -131,9 +131,10 @@ function dirtyTextOf(aux, id) {
  * @returns {Function} 回傳撤回函數(狀態未寫入時呼叫;不拋錯):只撤回本次所立或所補記者,回傳未能撤回之檔案路徑(撤回者為 '')
  * @throws {Error} 標記寫不進或既有之標記讀不到時拋出(此時狀態尚未寫)
  * @example
- * need test in nodejs.
- *
- * const undo = markDirty(aux, 'c1', at)
+ * const aux = coreAuxDirs(dirs)
+ * const undo = markDirty(aux, 'c1', '2026-09-01T00:00:00+08:00')
+ * console.log(hasDirty(aux, 'c1'), undo(), hasDirty(aux, 'c1'))
+ * // => true  false
  */
 export function markDirty(aux, id, at, twinsRev = 0) {
     const file = dirtyFileOf(aux, id)
@@ -169,9 +170,10 @@ export function markDirty(aux, id, at, twinsRev = 0) {
  * @returns {Boolean} 回傳是否須併
  * @throws {Error} 標記存在而讀不到時拋出
  * @example
- * need test in nodejs.
- *
- * if (twinsDueOf(aux, 'c1', state.rev)) await settleTwins(rec, env, domain)
+ * const aux = coreAuxDirs(dirs)
+ * markDirty(aux, 'c1', '2026-09-01T00:00:00+08:00', 4)
+ * console.log(twinsDueOf(aux, 'c1', 3), twinsDueOf(aux, 'c1', 4), twinsDueOf(aux, 'c2', 4))
+ * // => false true false
  */
 export function twinsDueOf(aux, id, rev) {
     const m = TWINS_LINE.exec(dirtyTextOf(aux, id) ?? '')
@@ -185,9 +187,11 @@ export function twinsDueOf(aux, id, rev) {
  * @param {String} id 輸入核心 id
  * @returns {void} 無回傳值
  * @example
- * need test in nodejs.
- *
+ * const aux = coreAuxDirs(dirs)
+ * markDirty(aux, 'c1', '2026-09-01T00:00:00+08:00')
  * clearDirty(aux, 'c1')
+ * console.log(hasDirty(aux, 'c1'))
+ * // => false
  */
 export function clearDirty(aux, id) {
     fs.rmSync(dirtyFileOf(aux, id), { force: true })

@@ -224,7 +224,7 @@ export async function runPass(o) {
     const calls = []
     const degrade = []
     // 各 By 計數(型別碼 → 計數;各鍵之和等於同組之總數:guardBy＝guardRejected、reviseBlockedBy＝patch.blocked、integrateRejectedBy＝integrateRejected)
-    const stats = { candidates: 0, integrated: 0, integrateRejected: 0, integrateRejectedBy: {}, guardRejected: 0, guardBy: {}, issues: 0, stdIssues: 0, stdRejected: 0, patch: { ok: 0, blocked: 0 }, reviseBlockedBy: {}, verdictBlocked: 0, closure: 0 }
+    const stats = { candidates: 0, integrated: 0, integrateRejected: 0, integrateRejectedBy: {}, integrateRestored: 0, guardRejected: 0, guardBy: {}, issues: 0, stdIssues: 0, stdRejected: 0, patch: { ok: 0, blocked: 0 }, reviseBlockedBy: {}, verdictBlocked: 0, closure: 0 }
     // 診斷軌跡(各棒之產物與程式處置;拒收原因須可逐項追查——候選與中間產物不留存即無從查起)
     const trace = { cands: [], integrated: null, integrateRejected: [], closure: [], guard0: null, missing: [], issues: [], patch: null, patchLog: [], verdicts: null, verdictBlocked: [], final: null, stdOut: [], invariants: [] }
     // 重審:本批中被本核心消化過、因內容更新或新判衝突而重新呈現之筆記——起草、審計、修訂、終審附重審段,
@@ -306,7 +306,10 @@ export async function runPass(o) {
     if (Array.isArray(o.candidates) && o.candidates.length) {
         if (shouldStop()) return { ok: false, error: 'stopped', stopped: true, state, calls, degrade, stats, trace }
         for (const c0 of clone(o.candidates)) {
-            for (const op of c0.ops || []) delete op._trial
+            for (const op of c0.ops || []) {
+                delete op._trial
+                delete op._trialKind
+            }
             trialApply(state, c0.ops || [], applyCtx)
             cands.push({ seat: c0.seat, provider: c0.provider, ops: c0.ops || [], skipped: c0.skipped || [], conflicts: c0.conflicts || [] })
         }
@@ -364,7 +367,13 @@ export async function runPass(o) {
             stats.integrateRejectedBy = kindTally('integrateRejected', v.rejected)
             trace.integrateRejected = v.rejected.map((x) => ({ op: clone(x.op), reason: x.reason, kind: rejectKindOf('integrateRejected', x.kind) }))
             if (j.dropped) trace.integrateDropped = j.dropped
+            const restored = v.ops.flatMap((op) => (op._restored || []).map((key) => ({ op: op.op, key, value: op[key] })))
+            for (const x of restored) log(`提煉整合補回[${concept}]：${x.op} 之 ${x.key}＝${x.value}（整合員未給，依所引候選）`)
+            stats.integrateRestored = restored.length
+            if (restored.length) trace.integrateRestored = restored
             if (!v.ops.length && v.rejected.length) union('整合全數拒收')
+            // 給了操作而皆非物件(丟棄者不入 integrateRejected),亦未略過任何筆記:同為一條都收不進;明確回空清單者依其所回
+            else if (!v.ops.length && j.dropped && !j.skipped.length) union('整合輸出皆不成形')
             else {
                 integrated = v.ops.map((op) => ({ ...op, _votes: Math.max(...op._via.map((x) => votes.get(x)?.votes || 1)) }))
                 skipped = j.skipped

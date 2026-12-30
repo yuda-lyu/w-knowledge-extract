@@ -2,9 +2,9 @@
 //
 // 【為何須一份】封存狀態檔、封存 md、手改之副本皆以輪次或時戳命名,同一時戳可能寫兩次(同一輪對同一核心封存兩次、同一秒內兩次手改);
 //   直接寫入會覆寫前一份——封存之目的即留存,覆寫等於沒有封存。
-// 【有無讀不到者拋】當成沒有即以該名改名或複製,覆寫的正是要留存之檔(core/entryExists)。
+// 【有無讀不到者拋】當成沒有即以該名改名或複製,覆寫的正是要留存之檔(抓取套件之 entryExists)。
 
-import { entryExists } from './entryExists.mjs'
+import { entryExists } from './capturePackage.mjs'
 
 /** 序號之上限:逾此數代表時戳沒有前進或誤用同一時戳反覆執行,拋錯而不再找 */
 const MAX_SEQ = 1000
